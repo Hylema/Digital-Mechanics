@@ -26,13 +26,14 @@ export function ChatHistory() {
       {chats === null ? (
         <Loader2 className="mx-3 my-3 h-4 w-4 animate-spin text-muted-foreground" />
       ) : (
-        <ul className="scrollbar-hidden flex min-w-0 flex-1 gap-1.5 overflow-x-auto py-2 pl-3">
+        <ul className="scrollbar-hidden flex min-w-0 flex-1 gap-1.5 overflow-x-auto py-2 pl-3 pr-2">
           {tabs.map((chat) => (
             <li
               key={chat.id}
               className={cn(
-                "flex shrink-0 items-center rounded-md border transition-colors",
-                chat.id === chatId ? "border-primary/40 bg-secondary" : "border-border hover:bg-secondary",
+                // Мягкая подсветка вкладки: фон и тонкая обводка вместо красной рамки.
+                "flex shrink-0 items-center rounded-md transition-colors",
+                chat.id === chatId ? "bg-secondary ring-1 ring-inset ring-border" : "bg-muted/40 hover:bg-secondary",
               )}
             >
               <button
@@ -74,7 +75,7 @@ export function ChatHistory() {
           onClick={() => setAllChatsOpen(true)}
           aria-label={t("chat.allChats")}
           title={t("chat.allChats")}
-          className="mx-2 flex h-10 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+          className="flex h-10 shrink-0 items-center gap-1 border-l border-border px-3 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
         >
           <MessagesSquare className="h-4 w-4" />
           {chats.length}

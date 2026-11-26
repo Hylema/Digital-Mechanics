@@ -195,6 +195,8 @@ function applyEvent(messages: ChatMessage[], event: ChatEvent): ChatMessage[] {
       return updated;
     }
     case "token":
+      // После отправки заявки агент повторяет номер текстом: зелёной плашки и шага достаточно.
+      if (messages.at(-1)?.kind === "ticket_sent") return messages;
       return [
         ...messages,
         { id: nextMessageId(), kind: "agent", content: event.text, sources: [], citations: [], markers: [] },
@@ -210,8 +212,18 @@ function applyEvent(messages: ChatMessage[], event: ChatEvent): ChatMessage[] {
     }
     case "error":
       return [...messages, { id: nextMessageId(), kind: "error", content: event.message }];
-    case "ticket_sent":
-      return [...messages, { id: nextMessageId(), kind: "ticket_sent", ticketNumber: event.ticketNumber }];
+    case "ticket_sent": {
+      if (messages.some((message) => message.kind === "ticket_sent" && message.ticketNumber === event.ticketNumber)) {
+        return messages;
+      }
+      const sent = { id: nextMessageId(), kind: "ticket_sent" as const, ticketNumber: event.ticketNumber };
+      // В живом ходе номер приходит после текста агента: текст с тем же номером заменяем плашкой.
+      const last = messages.at(-1);
+      if (last?.kind === "agent" && last.content.includes(event.ticketNumber)) {
+        return [...messages.slice(0, -1), sent];
+      }
+      return [...messages, sent];
+    }
   }
 }
 
