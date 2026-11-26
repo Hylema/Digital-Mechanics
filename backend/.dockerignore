@@ -1,0 +1,7 @@
+.venv
+.env
+.dsh-home
+data
+evals/runs
+**/__pycache__
+.pytest_cache

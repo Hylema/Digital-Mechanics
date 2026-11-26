@@ -1,0 +1,23 @@
+# SDK DeepSeek Harness: ставит и рантайм (dsh) той же версии, системный Node не нужен.
+deepseek-harness-sdk==0.2.2rc2
+mcp>=2.3,<3
+fastapi>=0.115,<1
+uvicorn[standard]>=0.32,<1
+httpx>=0.27,<1
+pydantic>=2.9,<3
+pydantic-settings>=2.6,<3
+# База чатов: PostgreSQL через SQLAlchemy (драйвер psycopg 3), миграции Alembic.
+sqlalchemy[asyncio]>=2.0.36,<3
+alembic>=1.14,<2
+psycopg[binary]>=3.2,<4
+# Поиск по руководствам: встроенный Qdrant, локальные эмбеддинги, чтение PDF.
+qdrant-client[fastembed]>=1.20,<2
+pypdfium2>=5,<6
+# Начальные формы русских слов для поиска по словам и словарная проверка распознанного текста.
+pymorphy3>=2.0.6,<3
+pytest>=8,<9
+# Голосовой ввод: Whisper на процессоре. av 16 несовместим с faster-whisper (open без metadata_errors).
+faster-whisper>=1.1,<2
+av>=14,<16
+# Только для dev/make_test_manual.py (тестовое руководство).
+fpdf2>=2.9,<3

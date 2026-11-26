@@ -1,0 +1,101 @@
+# Инфраструктура «Цифрового механика» в Docker: база и заглушки заказчика (Mock ML, Mock ТОиР).
+# Заглушки берутся из архива заказчика, распакованного в mocks/ (в git не кладём).
+# Бэкенд и интерфейс запускаются на машине напрямую (см. docs/architecture.md, «Запуск»).
+#
+#   docker compose up -d             поднять базу и заглушки
+#   docker compose down              остановить (данные базы остаются в томе)
+#
+# Образ бэкенда нужен для двух вещей и сам по умолчанию не поднимается:
+#   docker compose run --rm backend python -m mechanic.cli.index    пересборка индекса: в образе
+#                                                                    есть Tesseract с русским языком
+#   docker compose --profile app up -d --build                      всё целиком в Docker, если надо
+#
+# Порты открыты только на этой машине (127.0.0.1).
+
+name: mechanic
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: mechanic
+      POSTGRES_PASSWORD: mechanic
+      POSTGRES_DB: mechanic
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      # Снаружи 5434: 5432 и 5433 на этой машине заняты базами другого проекта.
+      - "127.0.0.1:5434:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mechanic -d mechanic"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  mock-ml:
+    build:
+      context: ./mocks
+      dockerfile: ../docker/mocks.Dockerfile
+    command: ["uvicorn", "mock_ml.app:app", "--host", "0.0.0.0", "--port", "8001"]
+    ports:
+      - "127.0.0.1:8001:8001"
+
+  mock-toir:
+    build:
+      context: ./mocks
+      dockerfile: ../docker/mocks.Dockerfile
+    command: ["uvicorn", "mock_toir.app:app", "--host", "0.0.0.0", "--port", "8002"]
+    ports:
+      - "127.0.0.1:8002:8002"
+
+  backend:
+    profiles: ["app"]
+    build: ./backend
+    env_file:
+      - ./backend/.env
+    # Значения ниже перекрывают одноимённые из backend/.env: внутри Docker адреса другие.
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8200"
+      DATABASE_URL: postgresql+psycopg://mechanic:mechanic@postgres:5432/mechanic
+      MOCK_ML_URL: http://mock-ml:8001
+      MOCK_TOIR_URL: http://mock-toir:8002
+      VEHICLES_FILE: /mocks-data/vehicles.json
+      FAULT_TYPES_FILE: /mocks-data/fault_types.json
+      # Модели эмбеддингов скачиваются один раз и остаются в backend/data.
+      FASTEMBED_CACHE_PATH: /app/data/models
+      # Откуда интерфейсу можно ходить в API (JSON-список).
+      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:3100","http://127.0.0.1:3100"]}
+    volumes:
+      - ./mocks/data:/mocks-data:ro
+      # Руководства, индекс и модели поиска. PDF и индекс в git не кладём (требование заказчика):
+      # папку можно держать вне репозитория и указать в MECHANIC_DATA_DIR.
+      - ${MECHANIC_DATA_DIR:-./backend/data}:/app/data
+      # Домашняя папка харнесса: профиль и jsonl-сессии чатов.
+      - dsh-home:/app/.dsh-home
+    ports:
+      # Для телефона в локальной сети: BIND_HOST=0.0.0.0, PUBLIC_API_URL и CORS_ORIGINS с адресом компьютера.
+      - "${BIND_HOST:-127.0.0.1}:8200:8200"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mock-ml:
+        condition: service_started
+      mock-toir:
+        condition: service_started
+
+  frontend:
+    profiles: ["app"]
+    build:
+      context: ./frontend
+      args:
+        # Адрес бэкенда, как его видит браузер. Вшивается в сборку интерфейса.
+        NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8200}
+    ports:
+      - "${BIND_HOST:-127.0.0.1}:3100:3100"
+    depends_on:
+      - backend
+
+volumes:
+  postgres-data:
+  dsh-home:

@@ -1,0 +1,57 @@
+# Патч профиля sdk-minimal DeepSeek Harness под «Цифрового механика».
+#
+# Профиль sdk-minimal — готовый минимальный агент (JSON-RPC по stdio, адаптер
+# DeepSeek, цикл агента, сжатие контекста, jsonl-сессии) с одним инструментом —
+# shell. Механику shell не нужен: убираем его и чтение картинок, персону берём
+# из нашего системного промпта, а весь инструментарий — наш MCP-сервер.
+#
+# Строка патча с тем же id заменяет config строки профиля целиком; insert
+# добавляет новые строки. Патч применяется при старте процесса.
+#
+# stdout процесса занят протоколом JSON-RPC — логировать в stdout здесь нельзя.
+
+# Инструменты кодинга: shell и его терминал, чтение изображений, смена рабочей папки.
+- id: persistent-bash
+  disabled: true
+- id: persistent-pwsh
+  disabled: true
+- id: terminal-bash
+  disabled: true
+- id: terminal-pwsh
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-working-directory
+  disabled: true
+
+# Общие тулы MCP-ресурсов (list/read resources): наш сервер ресурсов не отдаёт.
+- id: mcp-resources
+  disabled: true
+
+# Отправка журнала сессии в DeepSeek вместе с запросами — выключаем.
+- id: session-log-deepseek
+  disabled: true
+
+# Персона — наш системный промпт. Читаем из файла: в него подставлена карточка
+# машины чата, а путь передаёт Python-сторона.
+- id: system-prompt
+  config:
+    includeHarnessIdentity: false
+    includeRuntimeContext: false
+    personaPrefix: !!js process.getBuiltinModule('node:fs').readFileSync(process.env.MECHANIC_SYSTEM_PROMPT_FILE, 'utf8')
+
+# Наш MCP-сервер: модель видит тулы как mcp__mechanic__<имя>. Заголовок с
+# номером чата статичен на процесс — поэтому процесс поднимается на каждый чат.
+# failOnStartupError — чат падает сразу, а не уходит в модель без инструментов.
+- insert:
+    - id: mcp-mechanic
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: mechanic
+        transport: streamable-http
+        url: !!js process.env.MECHANIC_MCP_URL
+        headers:
+          X-Chat-Id: !!js process.env.MECHANIC_CHAT_ID
+        toolCallTimeoutMs: 120000
+        startupTimeoutMs: 20000
+        failOnStartupError: true

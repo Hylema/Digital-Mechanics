@@ -1,0 +1,17 @@
+.venv
+.env
+__pycache__
+.pytest_cache
+# Домашняя папка харнесса: профиль, jsonl-сессии чатов, системные промпты чатов.
+.dsh-home
+# Данные сервиса: поисковый индекс и модели эмбеддингов собираются и скачиваются на месте.
+# PDF руководств в репозиторий не кладём: файлы заказчика.
+data/mechanic.db
+data/qdrant
+data/qdrant-probe-*
+data/qdrant-backup-*
+data/models
+data/manuals/*.pdf
+data/manuals/parsed
+# Транскрипты прогонов evals.
+evals/runs
