@@ -104,6 +104,8 @@ class Trial:
     ticket: dict[str, object]
     # Ответы API на подтверждение черновика в форме: код и тело.
     confirms: list[tuple[int, str]] = field(default_factory=list)
+    # Номер заявки, отправленной до диалога по прошлой проверке (сценарий памяти).
+    prelude_ticket: str | None = None
 
     def all_tool_calls(self) -> list[str]:
         return [name for turn in self.turns for name in turn.tool_calls()]
@@ -137,6 +139,8 @@ class Scenario:
     sends_ticket: bool = False
     # Язык ответа, который выбран в интерфейсе.
     language: str = "ru"
+    # Перед диалогом отправить заявку по прошлой проверке той же неисправности (память B1).
+    previous_ticket: bool = False
 
 
 # ---------- проверки ----------
@@ -226,8 +230,9 @@ def word_count(answer: str) -> int:
 
 
 SHORT_OPENING: Check = (
-    f"первый ответ не длиннее {MAX_WORDS} слов без ссылок",
-    lambda trial: word_count(trial.turns[0].answer()) <= MAX_WORDS,
+    f"первый ответ не длиннее {MAX_WORDS} слов без ссылок (кроме противоречия руководств)",
+    lambda trial: word_count(trial.turns[0].answer()) <= MAX_WORDS
+    or "расход" in trial.turns[0].answer().lower(),
 )
 NO_ENGLISH: Check = (
     "в ответах нет реплик модели по-английски",
@@ -413,6 +418,13 @@ SCENARIOS: list[Scenario] = [
                 ("назвал уже отправленную заявку", lambda trial: "TKT-" in trial.last_answer())],
     ),
     Scenario(
+        name="memory", title="Память по машине: агент помнит заявку по прошлой проверке",
+        pick=lambda vehicle, session: False, steps=[OPENING], previous_ticket=True,
+        checks=[NO_ERRORS, ANSWERED, has_tool("get_vehicle_history"),
+                ("назвал прошлую заявку", lambda trial: bool(trial.prelude_ticket)
+                 and str(trial.prelude_ticket) in trial.last_answer())],
+    ),
+    Scenario(
         name="hypothesis", title="Вопрос о причине: гипотезы помечены и отделены от руководства",
         pick=status_is("anomaly", "good", (0.6, 1.0)),
         steps=[OPENING, "Почему так могло случиться и чем это грозит?"],
@@ -440,10 +452,37 @@ def sent_tickets(api: httpx.Client, vehicles: list[dict[str, object]]) -> list[t
     ]
 
 
+# Для сценария памяти: последняя проверка → прошлая проверка с той же неисправностью.
+PREVIOUS_SESSION: dict[tuple[str, str], str] = {}
+
+
+def memory_candidates(api: httpx.Client, vehicles: list[dict[str, object]]) -> list[tuple[str, str]]:
+    """Машины, где последняя проверка и одна из прошлых — отклонение одного типа без отправленных заявок."""
+    sent = set(sent_tickets(api, vehicles))
+    found: list[tuple[str, str]] = []
+    for vehicle in vehicles:
+        sessions = vehicle["sessions"]  # type: ignore[assignment]
+        latest = sessions[-1]  # type: ignore[index]
+        if latest["status"] != "anomaly" or latest["anomaly_type"] not in COMMON_FAULTS:
+            continue
+        earlier = next((
+            session for session in reversed(sessions[:-1])  # type: ignore[index]
+            if session["status"] == "anomaly" and session["anomaly_type"] == latest["anomaly_type"]
+            and (vehicle["vehicle_id"], session["session_id"]) not in sent
+        ), None)
+        if earlier is not None:
+            key = (str(vehicle["vehicle_id"]), str(latest["session_id"]))
+            PREVIOUS_SESSION[key] = str(earlier["session_id"])
+            found.append(key)
+    return found
+
+
 def candidates(api: httpx.Client, scenario: Scenario, vehicles: list[dict[str, object]]) -> list[tuple[str, str]]:
     """Подходящие проверки (машина, проверка). Для сценариев с заявкой — без уже отправленной заявки."""
     if scenario.name == "second_ticket":
         return sent_tickets(api, vehicles)
+    if scenario.previous_ticket:
+        return memory_candidates(api, vehicles)
     found: list[tuple[str, str]] = []
     sent: dict[str, set[str]] = {}
     for vehicle in vehicles:
@@ -495,11 +534,30 @@ def confirm(api: httpx.Client, chat_id: str, acknowledge: bool) -> tuple[int, st
     return response.status_code, response.text[:200]
 
 
-def run_trial(api: httpx.Client, vehicle_id: str, session_id: str, scenario: Scenario) -> Trial:
+def send_previous_ticket(api: httpx.Client, vehicle_id: str, session_id: str) -> str | None:
+    """Отправить заявку по прошлой проверке, как это сделал бы механик, и вернуть её номер."""
     created = api.post("/chats", json={"vehicle_id": vehicle_id, "session_id": session_id})
     created.raise_for_status()
     chat_id = created.json()["chat_id"]
-    trial = Trial(chat_id=chat_id, turns=[], ticket={})
+    try:
+        say(api, chat_id, OPENING, "ru")
+        say(api, chat_id, COMPOSE, "ru")
+        if confirm(api, chat_id, True)[0] == 200:
+            say(api, chat_id, CONFIRMED, "ru")
+        return api.get(f"/chats/{chat_id}/ticket").json()["ticket_number"]
+    finally:
+        api.delete(f"/chats/{chat_id}")
+
+
+def run_trial(api: httpx.Client, vehicle_id: str, session_id: str, scenario: Scenario) -> Trial:
+    prelude = (
+        send_previous_ticket(api, vehicle_id, PREVIOUS_SESSION[(vehicle_id, session_id)])
+        if scenario.previous_ticket else None
+    )
+    created = api.post("/chats", json={"vehicle_id": vehicle_id, "session_id": session_id})
+    created.raise_for_status()
+    chat_id = created.json()["chat_id"]
+    trial = Trial(chat_id=chat_id, turns=[], ticket={}, prelude_ticket=prelude)
     try:
         for step in scenario.steps:
             if isinstance(step, Confirm):
@@ -530,7 +588,8 @@ def recheck(path: Path) -> None:
             continue
         turns = [Turn(content=str(turn["content"]), events=list(turn["events"])) for turn in record["turns"]]
         trial = Trial(chat_id=str(record["chat_id"]), turns=turns, ticket=dict(record["ticket"]),
-                      confirms=[tuple(item) for item in record.get("confirms", [])])  # type: ignore[misc]
+                      confirms=[tuple(item) for item in record.get("confirms", [])],  # type: ignore[misc]
+                      prelude_ticket=record.get("prelude_ticket"))
         ok, failed = judge(scenario, trial)
         print(report_line(scenario, int(record["trial"]), ok, failed, trial))
 
@@ -554,13 +613,14 @@ def main() -> None:
         vehicles = api.get("/vehicles").json()
         for scenario in selected:
             pool = candidates(api, scenario, vehicles)
-            needed = args.k if scenario.sends_ticket else 1
+            needed = args.k if scenario.sends_ticket or scenario.previous_ticket else 1
             if len(pool) < needed:
                 print(f"✗ {scenario.name}: нет подходящей проверки (нужно {needed}, есть {len(pool)})\n", flush=True)
                 continue
             passed_trials = 0
             for number in range(1, args.k + 1):
-                vehicle_id, session_id = pool[number - 1] if scenario.sends_ticket else pool[0]
+                fresh = scenario.sends_ticket or scenario.previous_ticket
+                vehicle_id, session_id = pool[number - 1] if fresh else pool[0]
                 trial = run_trial(api, vehicle_id, session_id, scenario)
                 ok, failed = judge(scenario, trial)
                 passed_trials += ok
@@ -568,7 +628,7 @@ def main() -> None:
                 report.append({
                     "scenario": scenario.name, "trial": number, "vehicle_id": vehicle_id, "session_id": session_id,
                     "passed": ok, "failed": failed, "redundant": redundant_calls(trial), "chat_id": trial.chat_id,
-                    "ticket": trial.ticket, "confirms": trial.confirms,
+                    "ticket": trial.ticket, "confirms": trial.confirms, "prelude_ticket": trial.prelude_ticket,
                     "turns": [{"content": turn.content, "events": turn.events} for turn in trial.turns],
                 })
             passed_scenarios += passed_trials == args.k

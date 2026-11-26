@@ -225,3 +225,37 @@ def test_prototype_chat_without_session_is_not_opened(fleet_files: tuple[Path, P
         assert await restarted.vehicle_chats("P456AT178") == []
 
     asyncio.run(scenario())
+
+
+def test_vehicle_tickets_and_one_ticket_per_check(fleet_files: tuple[Path, Path], clean_database_url: str) -> None:
+    """Заявки машины видны и после удаления чата (память B1); черновик удалённого чата — нет."""
+
+    def draft(session_id: str) -> TicketDraft:
+        return TicketDraft(
+            vehicle_id="P456AT178", session_id=session_id, anomaly_type="F04", conclusion="Свист ремня",
+            urgency=TicketUrgency.HIGH, urgency_reason="Растёт", operations=["Проверить натяжение"],
+            spare_parts=[], references=[TicketReference(manual="Руководство", pdf_page=12)],
+        )
+
+    async def scenario() -> None:
+        registry = make_registry(fleet_files, clean_database_url)
+        sent = await registry.create("P456AT178", "S-0002")
+        sent.draft, sent.ticket_number = draft("S-0002"), "TKT-0001"
+        await registry.save(sent)
+        await registry.close(sent.chat_id)
+        drafted = await registry.create("P456AT178", "S-0001")
+        drafted.draft = draft("S-0001")
+        await registry.save(drafted)
+        forgotten = await registry.create("P456AT178", "S-0003")
+        forgotten.draft = draft("S-0003")
+        await registry.save(forgotten)
+        await registry.close(forgotten.chat_id)
+
+        tickets = {ticket.session.session_id: ticket for ticket in await registry.vehicle_tickets("P456AT178")}
+        assert set(tickets) == {"S-0001", "S-0002"}
+        assert tickets["S-0002"].ticket_number == "TKT-0001" and not tickets["S-0002"].chat_open
+        assert tickets["S-0001"].ticket_number is None and tickets["S-0001"].chat_open
+        assert await registry.session_ticket("P456AT178", "S-0002") == "TKT-0001"
+        assert await registry.session_ticket("P456AT178", "S-0001") is None
+
+    asyncio.run(scenario())

@@ -25,6 +25,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from mechanic.agent.events import TicketSentEvent
+from mechanic.agent.part_numbers import unknown_part_numbers
 from mechanic.agent.wording import check_for_mechanic, ticket_refusal, trend_words
 from mechanic.domain import ManualFragment, TicketDraft, TicketReference, TicketUrgency
 from mechanic.integrations.clients import (
@@ -52,6 +53,8 @@ class ReferenceArg(BaseModel):
 # Тулы чтения ничего не меняют во внешних системах.
 # Работ в заявке не больше: механик читает её с телефона.
 MAX_TICKET_OPERATIONS = 5
+# Приоритет заявки словами: модель называет его механику, а не код.
+URGENCY_WORDS = {TicketUrgency.HIGH: "высокий", TicketUrgency.MEDIUM: "средний", TicketUrgency.LOW: "низкий"}
 _READ_ONLY = ToolAnnotations(read_only_hint=True)
 
 
@@ -122,7 +125,9 @@ def build_mcp_server(
     async def get_vehicle_history(ctx: Context) -> str:
         """Прошлые проверки этой машины, от ранних к поздним: дата (checked_at), статус, тип
         неисправности и те же слова, что у диагностики (deviation, certainty, recording), плюс
-        trend — динамика отклонения с учётом текущей проверки, если её результат уже получен.
+        trend — динамика отклонения с учётом текущей проверки, если её результат уже получен,
+        и tickets — заявки на дефектовку этой машины, уже отправленные в ТОиР: номер, дата
+        проверки, тип неисправности, приоритет и что было выявлено.
         Текущую проверку здесь не берут: её результат даёт только get_diagnosis. Вызывай при отклонении, чтобы понять, впервые оно или повторяется и растёт,
         и когда механик спрашивает о прошлых проверках. При норме и сбое записи не нужна."""
         chat = await chat_of(ctx)
@@ -133,7 +138,20 @@ def build_mcp_server(
         scores = [item.anomaly_score for item in previous if item.anomaly_score is not None]
         if chat.check is not None and chat.check.anomaly_score is not None:
             scores.append(chat.check.anomaly_score)
-        return json.dumps({"previous": sessions, "trend": trend_words(scores)}, ensure_ascii=False)
+        # Память по машине (B1 ТЗ): заявки прошлых проверок, в том числе из удалённых чатов.
+        tickets = [
+            {
+                "ticket_id": ticket.ticket_number,
+                "checked_at": ticket.session.checked_at.strftime("%d.%m.%Y"),
+                "anomaly_title": ticket.session.anomaly_title,
+                "urgency": URGENCY_WORDS[ticket.draft.urgency],
+                "conclusion": ticket.draft.conclusion,
+                "this_check": ticket.session.session_id == chat.session_id,
+            }
+            for ticket in await registry.vehicle_tickets(chat.vehicle.vehicle_id)
+            if ticket.ticket_number is not None
+        ]
+        return json.dumps({"previous": sessions, "trend": trend_words(scores), "tickets": tickets}, ensure_ascii=False)
 
     @server.tool(annotations=_READ_ONLY)
     async def search_manual(
@@ -278,6 +296,18 @@ def build_mcp_server(
             raise ToolError(
                 f"Этих страниц среди фрагментов диалога нет, сослаться на них нельзя: {listed}. "
                 "Укажи название документа и страницу точно так, как они указаны во фрагменте."
+            )
+        # Номер детали — только тот, что есть на страницах заявки: каталога запчастей нет.
+        pages_text = "\n".join(
+            fragment.text
+            for ref in draft.sources()
+            if (fragment := manuals.read_page(chat.vehicle.engine_model, ref.document, ref.page)) is not None
+        )
+        wrong_numbers = unknown_part_numbers(draft.spare_parts, pages_text)
+        if wrong_numbers:
+            raise ToolError(
+                f"Номеров {', '.join(wrong_numbers)} нет на страницах, на которые ссылается заявка. "
+                "Перепиши номер точно по тексту страницы, добавь ссылку на страницу с ним или оставь деталь без номера."
             )
         chat.draft = draft
         chat.draft_confirmed = False
