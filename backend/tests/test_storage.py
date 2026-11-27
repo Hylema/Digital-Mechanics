@@ -259,3 +259,17 @@ def test_vehicle_tickets_and_one_ticket_per_check(fleet_files: tuple[Path, Path]
         assert await registry.session_ticket("P456AT178", "S-0001") is None
 
     asyncio.run(scenario())
+
+
+def test_report_is_saved_with_chat_and_check(fleet_files: tuple[Path, Path], clean_database_url: str) -> None:
+    async def scenario() -> None:
+        registry = make_registry(fleet_files, clean_database_url)
+        chat = await registry.create("P456AT178", "S-0002")
+        first = await registry.add_report(chat, "no_answer", "Нет момента затяжки")
+        second = await registry.add_report(chat, "error", "")
+        reports = await registry.reports()
+        assert [row.id for row in reports] == [second, first]
+        assert reports[1].vehicle_id == "P456AT178" and reports[1].session_id == "S-0002"
+        assert reports[1].kind == "no_answer" and reports[1].comment == "Нет момента затяжки"
+
+    asyncio.run(scenario())

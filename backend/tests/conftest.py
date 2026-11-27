@@ -15,7 +15,7 @@ from sqlalchemy import make_url
 from mechanic.settings import Settings
 from mechanic.storage.migrate import upgrade_to_latest
 
-TABLES = "turn_stats, chat_events, chat_sources, chats"
+TABLES = "reports, turn_stats, chat_events, chat_sources, chats"
 
 
 def _server_url() -> str:

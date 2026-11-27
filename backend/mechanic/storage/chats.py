@@ -18,7 +18,7 @@ from sqlalchemy.dialects.postgresql import insert
 from mechanic.agent.events import CHAT_EVENT, ChatEvent
 from mechanic.domain import CheckResult, FaultType, FleetSession, ManualFragment, SourceRef, TicketDraft, Vehicle
 from mechanic.storage.db import Database
-from mechanic.storage.models import ChatEventRow, ChatRow, ChatSourceRow, TurnStatRow
+from mechanic.storage.models import ChatEventRow, ChatRow, ChatSourceRow, ReportRow, TurnStatRow
 
 
 @dataclass(frozen=True)
@@ -319,6 +319,22 @@ class ChatRegistry:
         async with self._database.session() as session, session.begin():
             await session.execute(update(ChatRow).where(ChatRow.chat_id == chat_id).values(closed=True))
         self._chats.pop(chat_id, None)
+
+    async def add_report(self, chat: ChatSession, kind: str, comment: str) -> int:
+        """Сохранить сообщение механика о проблеме в чате, вернуть его номер."""
+        row = ReportRow(
+            created_at=datetime.now(timezone.utc), chat_id=chat.chat_id, vehicle_id=chat.vehicle.vehicle_id,
+            session_id=chat.session_id, kind=kind, comment=comment,
+        )
+        async with self._database.session() as session, session.begin():
+            session.add(row)
+            await session.flush()
+            return row.id
+
+    async def reports(self) -> list[ReportRow]:
+        """Сообщения о проблемах, новые первыми."""
+        async with self._database.session() as session:
+            return list((await session.scalars(select(ReportRow).order_by(ReportRow.id.desc()))).all())
 
     async def add_event(self, chat_id: str, event: ChatEvent) -> None:
         """Дописать событие в ленту чата."""

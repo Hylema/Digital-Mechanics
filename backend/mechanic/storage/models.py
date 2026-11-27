@@ -83,3 +83,18 @@ class TurnStatRow(Base):
     input_tokens: Mapped[int] = mapped_column(Integer)
     cache_read_tokens: Mapped[int] = mapped_column(Integer)
     output_tokens: Mapped[int] = mapped_column(Integer)
+
+
+class ReportRow(Base):
+    """Сообщение механика о проблеме в чате: неверный ответ, нет ответа, зависание."""
+
+    __tablename__ = "reports"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    chat_id: Mapped[str] = mapped_column(ForeignKey("chats.chat_id", ondelete="CASCADE"))
+    vehicle_id: Mapped[str] = mapped_column(Text)
+    session_id: Mapped[str | None] = mapped_column(Text)
+    # wrong_answer, no_answer, error, other.
+    kind: Mapped[str] = mapped_column(Text)
+    comment: Mapped[str] = mapped_column(Text)

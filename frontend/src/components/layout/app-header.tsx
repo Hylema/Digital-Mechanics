@@ -1,6 +1,8 @@
 "use client";
 
-import { ArrowLeft, Languages, Moon, Sun, Wrench } from "lucide-react";
+import { useState } from "react";
+import { ArrowLeft, Flag, Languages, Moon, Sun, Wrench } from "lucide-react";
+import { ReportDialog } from "@/features/report/report-dialog";
 import { LANGUAGES, isLanguage } from "@/lib/i18n";
 import { useTheme } from "next-themes";
 import { useAppStore, useSelectedVehicle } from "@/stores/app-store";
@@ -40,8 +42,23 @@ export function AppHeader() {
 
       <div className="flex-1" />
       <LanguageSelect />
+      {vehicle && <ReportButton />}
       <ThemeToggle />
     </header>
+  );
+}
+
+/** Небольшой значок в шапке: сообщить о проблеме в чате этой машины. */
+function ReportButton() {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <HeaderIconButton label={t("report.title")} onClick={() => setOpen(true)}>
+        <Flag className="h-4 w-4" />
+      </HeaderIconButton>
+      <ReportDialog open={open} onClose={() => setOpen(false)} />
+    </>
   );
 }
 

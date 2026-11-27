@@ -392,3 +392,11 @@ export async function streamTurn(
     }
   }
 }
+
+export type ReportKind = "wrong_answer" | "no_answer" | "error" | "other";
+
+/** Сообщить о проблеме в чате; возвращает номер обращения. */
+export async function sendReport(chatId: string, kind: ReportKind, comment: string): Promise<number> {
+  const created = await request<{ report_id: number }>("/reports", post({ chat_id: chatId, kind, comment }));
+  return created.report_id;
+}

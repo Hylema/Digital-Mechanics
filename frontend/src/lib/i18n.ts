@@ -21,6 +21,17 @@ export type Language = (typeof LANGUAGES)[number]["code"];
 export const DEFAULT_LANGUAGE: Language = "ru";
 
 const RU = {
+  "report.title": "Сообщить о проблеме",
+  "report.chat": "Чат",
+  "report.kind": "Что случилось",
+  "report.wrongAnswer": "Неверный ответ",
+  "report.noAnswer": "Нет ответа",
+  "report.error": "Зависло или ошибка",
+  "report.other": "Другое",
+  "report.comment": "Комментарий",
+  "report.commentPlaceholder": "Что пошло не так (необязательно)",
+  "report.send": "Отправить",
+  "report.sent": "Обращение №{n} передано",
   "home.tabTickets": "Заявки",
   "chart.axes": "По вертикали - выраженность отклонения, по горизонтали - дата проверки",
   "chart.threshold": "граница отклонения",
@@ -140,6 +151,17 @@ export type MessageKey = keyof typeof RU;
 type Messages = Partial<Record<MessageKey, string>>;
 
 const BE: Messages = {
+  "report.title": "Паведаміць пра праблему",
+  "report.chat": "Чат",
+  "report.kind": "Што здарылася",
+  "report.wrongAnswer": "Няправільны адказ",
+  "report.noAnswer": "Няма адказу",
+  "report.error": "Завісла або памылка",
+  "report.other": "Іншае",
+  "report.comment": "Каментарый",
+  "report.commentPlaceholder": "Што пайшло не так (неабавязкова)",
+  "report.send": "Адправіць",
+  "report.sent": "Зварот №{n} перададзены",
   "home.tabTickets": "Заяўкі",
   "chart.axes": "Па вертыкалі - выразнасць адхілення, па гарызанталі - дата праверкі",
   "chart.threshold": "мяжа адхілення",
@@ -256,6 +278,17 @@ const BE: Messages = {
 };
 
 const KK: Messages = {
+  "report.title": "Мәселе туралы хабарлау",
+  "report.chat": "Чат",
+  "report.kind": "Не болды",
+  "report.wrongAnswer": "Қате жауап",
+  "report.noAnswer": "Жауап жоқ",
+  "report.error": "Қатып қалды немесе қате",
+  "report.other": "Басқа",
+  "report.comment": "Түсініктеме",
+  "report.commentPlaceholder": "Не дұрыс болмады (міндетті емес)",
+  "report.send": "Жіберу",
+  "report.sent": "№{n} өтініш жіберілді",
   "home.tabTickets": "Өтінімдер",
   "chart.axes": "Тігінен - ауытқу дәрежесі, көлденең - тексеру күні",
   "chart.threshold": "ауытқу шегі",
@@ -372,6 +405,17 @@ const KK: Messages = {
 };
 
 const KY: Messages = {
+  "report.title": "Көйгөй тууралуу билдирүү",
+  "report.chat": "Чат",
+  "report.kind": "Эмне болду",
+  "report.wrongAnswer": "Туура эмес жооп",
+  "report.noAnswer": "Жооп жок",
+  "report.error": "Токтоп калды же ката",
+  "report.other": "Башка",
+  "report.comment": "Комментарий",
+  "report.commentPlaceholder": "Эмне туура эмес болду (милдеттүү эмес)",
+  "report.send": "Жөнөтүү",
+  "report.sent": "№{n} кайрылуу жөнөтүлдү",
   "home.tabTickets": "Арыздар",
   "chart.axes": "Тигинен - четтөөнүн даражасы, туурасынан - текшерүү күнү",
   "chart.threshold": "четтөө чеги",
@@ -488,6 +532,17 @@ const KY: Messages = {
 };
 
 const UZ: Messages = {
+  "report.title": "Muammo haqida xabar berish",
+  "report.chat": "Chat",
+  "report.kind": "Nima bo'ldi",
+  "report.wrongAnswer": "Noto'g'ri javob",
+  "report.noAnswer": "Javob yo'q",
+  "report.error": "Qotib qoldi yoki xato",
+  "report.other": "Boshqa",
+  "report.comment": "Izoh",
+  "report.commentPlaceholder": "Nima noto'g'ri bo'ldi (ixtiyoriy)",
+  "report.send": "Yuborish",
+  "report.sent": "№{n} murojaat yuborildi",
   "home.tabTickets": "Arizalar",
   "chart.axes": "Vertikal - og'ish darajasi, gorizontal - tekshiruv sanasi",
   "chart.threshold": "og'ish chegarasi",
@@ -604,6 +659,17 @@ const UZ: Messages = {
 };
 
 const TG: Messages = {
+  "report.title": "Дар бораи мушкилот хабар додан",
+  "report.chat": "Чат",
+  "report.kind": "Чӣ шуд",
+  "report.wrongAnswer": "Ҷавоби нодуруст",
+  "report.noAnswer": "Ҷавоб нест",
+  "report.error": "Овезон монд ё хато",
+  "report.other": "Дигар",
+  "report.comment": "Шарҳ",
+  "report.commentPlaceholder": "Чӣ нодуруст шуд (ихтиёрӣ)",
+  "report.send": "Фиристодан",
+  "report.sent": "Муроҷиати №{n} фиристода шуд",
   "home.tabTickets": "Дархостҳо",
   "chart.axes": "Амудӣ - дараҷаи инҳироф, уфуқӣ - санаи санҷиш",
   "chart.threshold": "сарҳади инҳироф",
@@ -720,6 +786,17 @@ const TG: Messages = {
 };
 
 const TK: Messages = {
+  "report.title": "Mesele barada habar bermek",
+  "report.chat": "Çat",
+  "report.kind": "Näme boldy",
+  "report.wrongAnswer": "Nädogry jogap",
+  "report.noAnswer": "Jogap ýok",
+  "report.error": "Doňdy ýa-da ýalňyşlyk",
+  "report.other": "Başga",
+  "report.comment": "Teswir",
+  "report.commentPlaceholder": "Näme nädogry boldy (hökman däl)",
+  "report.send": "Ibermek",
+  "report.sent": "№{n} ýüzlenme iberildi",
   "home.tabTickets": "Arzalar",
   "chart.axes": "Dik ugurda - gyşarmanyň derejesi, keseligine - barlag senesi",
   "chart.threshold": "gyşarma serhedi",
@@ -836,6 +913,17 @@ const TK: Messages = {
 };
 
 const HY: Messages = {
+  "report.title": "Հաղորդել խնդրի մասին",
+  "report.chat": "Զրույց",
+  "report.kind": "Ինչ է պատահել",
+  "report.wrongAnswer": "Սխալ պատասխան",
+  "report.noAnswer": "Պատասխան չկա",
+  "report.error": "Կախվեց կամ սխալ",
+  "report.other": "Այլ",
+  "report.comment": "Մեկնաբանություն",
+  "report.commentPlaceholder": "Ինչն է սխալ (ըստ ցանկության)",
+  "report.send": "Ուղարկել",
+  "report.sent": "№{n} դիմումը փոխանցված է",
   "home.tabTickets": "Հայտեր",
   "chart.axes": "Ուղղահայաց - շեղման աստիճանը, հորիզոնական - ստուգման ամսաթիվը",
   "chart.threshold": "շեղման սահման",
@@ -952,6 +1040,17 @@ const HY: Messages = {
 };
 
 const AZ: Messages = {
+  "report.title": "Problem barədə bildirmək",
+  "report.chat": "Çat",
+  "report.kind": "Nə baş verdi",
+  "report.wrongAnswer": "Səhv cavab",
+  "report.noAnswer": "Cavab yoxdur",
+  "report.error": "Dondu və ya xəta",
+  "report.other": "Digər",
+  "report.comment": "Şərh",
+  "report.commentPlaceholder": "Nə səhv oldu (məcburi deyil)",
+  "report.send": "Göndərmək",
+  "report.sent": "№{n} müraciət göndərildi",
   "home.tabTickets": "Sifarişlər",
   "chart.axes": "Şaquli - kənarlaşmanın dərəcəsi, üfüqi - yoxlama tarixi",
   "chart.threshold": "kənarlaşma həddi",
@@ -1068,6 +1167,17 @@ const AZ: Messages = {
 };
 
 const HI: Messages = {
+  "report.title": "समस्या की सूचना दें",
+  "report.chat": "चैट",
+  "report.kind": "क्या हुआ",
+  "report.wrongAnswer": "गलत उत्तर",
+  "report.noAnswer": "कोई उत्तर नहीं",
+  "report.error": "अटक गया या त्रुटि",
+  "report.other": "अन्य",
+  "report.comment": "टिप्पणी",
+  "report.commentPlaceholder": "क्या गलत हुआ (वैकल्पिक)",
+  "report.send": "भेजें",
+  "report.sent": "अनुरोध №{n} भेजा गया",
   "home.tabTickets": "अनुरोध",
   "chart.axes": "ऊर्ध्वाधर - विचलन की तीव्रता, क्षैतिज - जाँच की तिथि",
   "chart.threshold": "विचलन सीमा",

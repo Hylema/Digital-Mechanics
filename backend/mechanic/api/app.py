@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from mechanic.api import services
-from mechanic.api.routes import chats, manuals, speech, system, tickets, vehicles
+from mechanic.api.routes import chats, manuals, reports, speech, system, tickets, vehicles
 from mechanic.api.routes.speech import MAX_AUDIO_BYTES
 from mechanic.storage.migrate import upgrade_to_latest
 
@@ -52,7 +52,7 @@ async def limit_speech_upload(request: Request, call_next):  # type: ignore[no-u
     return await call_next(request)
 
 
-for module in (system, vehicles, chats, tickets, manuals, speech):
+for module in (system, vehicles, chats, tickets, manuals, speech, reports):
     app.include_router(module.router)
 
 # MCP-сервер монтируется последним, в корень: его путь /mcp не пересекается с API.
