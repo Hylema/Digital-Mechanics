@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
-import { ArrowLeft, Flag, Languages, Moon, Sun, Wrench } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, Check, ChevronDown, Flag, Languages, Moon, Sun, Wrench } from "lucide-react";
 import { ReportDialog } from "@/features/report/report-dialog";
-import { LANGUAGES, isLanguage } from "@/lib/i18n";
+import { LANGUAGES } from "@/lib/i18n";
 import { useTheme } from "next-themes";
 import { useAppStore, useSelectedVehicle } from "@/stores/app-store";
 import { useT } from "@/lib/use-t";
@@ -62,29 +62,74 @@ function ReportButton() {
   );
 }
 
-/** Язык интерфейса и ответов агента. */
+/**
+ * Язык интерфейса и ответов агента. Список рисуется на странице, а не системным
+ * select: системный выпадает отдельным окном, которое не попадает в запись экрана.
+ */
 function LanguageSelect() {
   const t = useT();
   const language = useAppStore((s) => s.language);
   const setLanguage = useAppStore((s) => s.setLanguage);
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const current = LANGUAGES.find((item) => item.code === language);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
   return (
-    <label className="flex h-9 shrink-0 items-center gap-1 rounded-md px-1.5 text-muted-foreground hover:bg-secondary">
-      <Languages className="h-4 w-4" />
-      <span className="sr-only">{t("header.language")}</span>
-      <select
-        value={language}
-        onChange={(event) => {
-          if (isLanguage(event.target.value)) setLanguage(event.target.value);
-        }}
-        className="max-w-28 bg-transparent text-sm text-foreground outline-none"
+    <div ref={root} className="relative shrink-0">
+      <button
+        type="button"
+        aria-label={t("header.language")}
+        aria-haspopup="true"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex h-9 items-center gap-1 rounded-md px-1.5 text-muted-foreground hover:bg-secondary"
       >
-        {LANGUAGES.map((item) => (
-          <option key={item.code} value={item.code}>
-            {item.name}
-          </option>
-        ))}
-      </select>
-    </label>
+        <Languages className="h-4 w-4" />
+        <span className="max-w-28 truncate text-sm text-foreground">{current?.name}</span>
+        <ChevronDown className="h-4 w-4" />
+      </button>
+      {open && (
+        <ul
+          aria-label={t("header.language")}
+          className="absolute right-0 top-full z-50 mt-1 max-h-[70vh] w-48 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-lg"
+        >
+          {LANGUAGES.map((item) => (
+            <li key={item.code}>
+              <button
+                type="button"
+                aria-current={item.code === language ? "true" : undefined}
+                onClick={() => {
+                  setLanguage(item.code);
+                  setOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded px-2 py-2 text-left text-sm hover:bg-secondary ${
+                  item.code === language ? "font-medium text-foreground" : "text-muted-foreground"
+                }`}
+              >
+                {item.name}
+                {item.code === language && <Check className="h-4 w-4" />}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 
