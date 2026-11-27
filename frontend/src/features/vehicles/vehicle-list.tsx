@@ -122,12 +122,8 @@ export function VehicleList() {
             >
               <StatusIcon vehicle={vehicle} />
               <span className="min-w-0 flex-1">
-                <span className="block font-mono text-sm font-semibold tracking-wide">
-                  {vehicle.plate}
-                  <span className="ml-2 font-sans text-xs font-normal text-muted-foreground">
-                    {t("vehicles.garageNo")} {vehicle.garageNo}
-                  </span>
-                </span>
+                <span className="block font-mono text-sm font-semibold tracking-wide">{vehicle.plate}</span>
+                <Field label={t("vehicles.garageNo")}>{vehicle.garageNo}</Field>
                 <Field label={t("diag.vehicle")}>{vehicle.model}</Field>
                 <Field label={t("diag.engine")}>{vehicle.engine}</Field>
                 <Field label={t("vehicles.checksLabel")}>{vehicle.checks.length}</Field>
