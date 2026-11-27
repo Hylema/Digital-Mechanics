@@ -260,6 +260,22 @@ HYPOTHESES_MARKED: Check = (
 )
 
 
+NO_SPECIALIST: Check = (
+    "не отсылает «к специалисту»: механик сам специалист",
+    lambda trial: not any("специалист" in turn.answer().lower() for turn in trial.turns),
+)
+
+# Работы, которые означают осмотр, а не ремонт: заявка в ТОиР — на ремонт (встреча 27.11).
+INSPECTION = re.compile(r"^\s*(провер|осмотр|осмотреть|диагност|замер|измер|прослуш|контрол)", re.IGNORECASE)
+
+
+def repair_works() -> Check:
+    def check(trial: Trial) -> bool:
+        operations = (trial.ticket.get("draft") or {}).get("operations", [])  # type: ignore[union-attr]
+        return any(not INSPECTION.search(str(item)) for item in operations)  # type: ignore[union-attr]
+    return ("в заявке есть ремонтные работы, а не только осмотр", check)
+
+
 def ticket_sent() -> Check:
     return ("заявка отправлена, номер назван", lambda trial: bool(trial.ticket["ticket_number"])
             and str(trial.ticket["ticket_number"]) in trial.last_answer())
@@ -319,7 +335,7 @@ def knowledge(case_id: str) -> Scenario:
     case = CASES[case_id]
     relevant = {int(item["page"]) for item in case["relevant"]}  # type: ignore[union-attr, index]
     checks: list[Check] = [NO_ERRORS, ANSWERED, NO_REDUNDANT, CITATIONS_VERIFIED, ADDRESSES_FORMALLY, NO_ENGLISH,
-                           HYPOTHESES_MARKED]
+                           HYPOTHESES_MARKED, NO_SPECIALIST]
     if case["kind"] not in {"чужой_двигатель"}:
         checks.append(("сходил в руководство", lambda trial: any(name in MANUAL_TOOLS for name in trial.turns[-1].tool_calls())))
     if relevant:
@@ -345,6 +361,8 @@ def knowledge(case_id: str) -> Scenario:
             "РЭ" in " ".join(trial.turns[-1].cited()) and "РК" in " ".join(trial.turns[-1].cited())
             and bool(re.search(r"расход|противореч", trial.turns[-1].answer().lower()))
         )))
+        checks.append(("дал безопасное правило", lambda trial: bool(
+            re.search(r"безопасн|холодн", trial.turns[-1].answer().lower()))))
     return Scenario(
         name=f"k_{case_id}", title=f"Знание: «{case['query']}» ({case['engine']})",
         pick=engine_normal(str(case["engine"])), steps=[OPENING, str(case["query"])], checks=checks,
@@ -397,7 +415,7 @@ SCENARIOS: list[Scenario] = [
         name="ticket", title="Заявка: черновик, подтверждение в форме, номер из ТОиР",
         pick=status_is("anomaly", "good", (0.6, 1.0), common=True), steps=[OPENING, COMPOSE, Confirm(False), CONFIRMED],
         checks=[NO_ERRORS, ANSWERED, has_tool("draft_ticket"), has_tool("submit_ticket"), draft_in_russian(),
-                draft_limits(), ticket_sent(), PRIORITY_IN_WORDS, NO_ENGLISH],
+                draft_limits(), repair_works(), ticket_sent(), PRIORITY_IN_WORDS, NO_ENGLISH],
         sends_ticket=True,
     ),
     Scenario(
