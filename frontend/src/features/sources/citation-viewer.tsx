@@ -37,12 +37,12 @@ function CitationPlace({ citation, manual }: { citation: Citation; manual: Manua
   return (
     <>
       <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
+        <DialogTitle className="flex items-start gap-2">
           <span className="inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded bg-primary/10 px-1 font-mono text-xs font-semibold text-primary">
             {citation.number}
           </span>
-          <FileText className="h-4 w-4 shrink-0 text-primary" />
-          <span className="truncate">{citation.document}</span>
+          <FileText className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+          <span className="min-w-0 break-words leading-snug">{citation.document}</span>
         </DialogTitle>
         <span className="font-mono text-xs text-muted-foreground">{t("common.page", { n: citation.page })}</span>
       </DialogHeader>

@@ -35,9 +35,9 @@ function SourcePage({ source, manual }: { source: SourceRef; manual: Manual | nu
   return (
     <>
       <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
-          <FileText className="h-4 w-4 shrink-0 text-primary" />
-          <span className="truncate">{source.document}</span>
+        <DialogTitle className="flex items-start gap-2">
+          <FileText className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+          <span className="min-w-0 break-words leading-snug">{source.document}</span>
         </DialogTitle>
       </DialogHeader>
 
