@@ -48,13 +48,7 @@ export function ChatHistory() {
                   <span className="block truncate">{checkTitle(chat.check, t)}</span>
                   <span className="block text-xs text-muted-foreground">{formatRuDateTime(chat.createdAt)}</span>
                 </span>
-                {chat.running ? (
-                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
-                ) : (
-                  chat.ticketNumber !== null && (
-                    <span className="shrink-0 font-mono text-xs text-muted-foreground">{chat.ticketNumber}</span>
-                  )
-                )}
+                {chat.running && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />}
               </button>
               <button
                 type="button"
@@ -75,7 +69,8 @@ export function ChatHistory() {
           onClick={() => setAllChatsOpen(true)}
           aria-label={t("chat.allChats")}
           title={t("chat.allChats")}
-          className="flex h-10 shrink-0 items-center gap-1 border-l border-border px-3 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+          // Кнопка, а не подпись: скругленная, с рамкой и фоном.
+          className="mx-2 flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-border bg-secondary px-3 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-muted active:scale-95"
         >
           <MessagesSquare className="h-4 w-4" />
           {chats.length}
