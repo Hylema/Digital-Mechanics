@@ -32,12 +32,21 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     await services.harness.close_all()
     await services.ml.close()
     await services.toir.close()
+    await services.judge.close()
     if services.index is not None:
         services.index.close()
     await services.database.dispose()
+    # Последняя пачка трейсов уходит в Phoenix до выхода.
+    if services.tracing is not None:
+        services.tracing.shutdown()
 
 
-app = FastAPI(title="Цифровой механик", version="0.1.0", lifespan=lifespan)
+# Своя телеметрия FastAPI (шаг на каждый HTTP-запрос) выключена: трейсы — по ходам агента,
+# а опрос ленты чата раз в полторы секунды и вызовы /mcp засоряли бы их.
+app = FastAPI(
+    title="Цифровой механик", version="0.1.0", lifespan=lifespan,
+    telemetry={"tracing": False, "metrics": False, "logs": False},
+)
 app.add_middleware(
     CORSMiddleware, allow_origins=services.settings.cors_origins, allow_methods=["*"], allow_headers=["*"],
 )

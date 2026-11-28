@@ -11,6 +11,9 @@
 
 Описание каждого тула отвечает на четыре вопроса: что делает, когда вызывать,
 когда не вызывать, что вернёт. Ошибка тула объясняет, что не так и как исправить вызов.
+
+Каждый вызов — шаг в трейсе хода своего чата: аргументы, результат, ошибка, а у поиска —
+ещё отбор, реранкер и судья.
 """
 
 import asyncio
@@ -31,7 +34,8 @@ from mechanic.domain import ManualFragment, TicketDraft, TicketReference, Ticket
 from mechanic.integrations.clients import (
     MlClient, MlNotFoundError, ServiceUnavailableError, ToirClient, ToirRejectedError,
 )
-from mechanic.manuals.search import QUESTION_RETRIEVAL_WEIGHT, ManualSearch, relevance_label
+from mechanic.manuals.search import Answer, JudgedFragment, ManualSearch, SearchResult
+from mechanic.observability import JSON_MIME, TurnSpans, set_output
 from mechanic.storage.chats import ChatRegistry, ChatSession, UnknownChatError
 
 logger = logging.getLogger(__name__)
@@ -58,20 +62,19 @@ URGENCY_WORDS = {TicketUrgency.HIGH: "высокий", TicketUrgency.MEDIUM: "с
 _READ_ONLY = ToolAnnotations(read_only_hint=True)
 
 
-# Сколько кандидатов по одному запросу идёт на оценку реранкеру и сколько фрагментов получает модель.
-SEARCH_CANDIDATES = 20
-SEARCH_RESULTS = 6
+# Сколько формулировок принимает поиск: одна формулировка — один взгляд на вопрос, пять — уже повторы.
+MIN_QUERIES = 3
+MAX_QUERIES = 5
+# Руководства русские: в запросе поиска должна быть кириллица.
+_CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
 
 
 def fragment_view(fragment: ManualFragment) -> dict[str, object]:
-    """Фрагмент в том виде, в каком его получает модель: оценка релевантности — словом, а не числом."""
+    """Страница или фрагмент в том виде, в каком их получает модель."""
     view: dict[str, object] = {"document": fragment.document, "page": fragment.page}
     if fragment.section:
         view["section"] = fragment.section
     view["text"] = fragment.text
-    label = relevance_label(fragment.relevance)
-    if label is not None:
-        view["relevance"] = label
     if fragment.ocr:
         view["text_recognized_from_image"] = True
     if fragment.figures:
@@ -79,12 +82,39 @@ def fragment_view(fragment: ManualFragment) -> dict[str, object]:
     return view
 
 
-def fragments_json(fragments: list[ManualFragment]) -> str:
-    return json.dumps([fragment_view(fragment) for fragment in fragments], ensure_ascii=False)
+def judged_view(item: JudgedFragment) -> dict[str, object]:
+    """Найденный фрагмент с решением судьи: отвечает ли он на вопрос, что закрывает и где ответ."""
+    candidate = item.candidate
+    view: dict[str, object] = {"kind": candidate.kind.value} | fragment_view(candidate.fragment)
+    if candidate.table:
+        view["table"] = candidate.table
+    view["verdict"] = item.verdict.value
+    if item.covers:
+        view["covers"] = item.covers
+    if item.quote:
+        view["quote"] = item.quote
+    if candidate.rows:
+        view["matched_rows"] = candidate.rows
+    return view
+
+
+def search_json(result: SearchResult, engine: str) -> str:
+    """Итог поиска для модели. «Нет» — без фрагментов: ответ из похожего не собирается."""
+    if result.answer == Answer.NONE:
+        return json.dumps({
+            "answer": result.answer.value,
+            "missing": result.missing,
+            "note": f"В руководствах на двигатель {engine} ответа на этот вопрос среди найденного нет.",
+        }, ensure_ascii=False)
+    return json.dumps({
+        "answer": result.answer.value,
+        "missing": result.missing,
+        "fragments": [judged_view(item) for item in result.fragments],
+    }, ensure_ascii=False)
 
 
 def build_mcp_server(
-    registry: ChatRegistry, ml: MlClient, toir: ToirClient, manuals: ManualSearch,
+    registry: ChatRegistry, ml: MlClient, toir: ToirClient, manuals: ManualSearch, turn_spans: TurnSpans,
 ) -> MCPServer:
     server = MCPServer(MCP_SERVER_NAME)
     # Отправка заявки по чату идёт строго по одной: два параллельных вызова не создадут две заявки.
@@ -111,15 +141,20 @@ def build_mcp_server(
         deviation (насколько выражено отклонение), certainty (уверенность диагностики),
         recording (качество записи). Чисел нет: говори этими словами."""
         chat = await chat_of(ctx)
-        try:
-            check = await ml.diagnose(chat.vehicle.vehicle_id, chat.session_id)
-        except MlNotFoundError as error:
-            raise ToolError(f"ML-сервис не знает эту проверку: {error}. Скажи механику, что результата нет.") from error
-        except ServiceUnavailableError as error:
-            raise ToolError(f"{error}. Скажи механику, что результат сейчас получить нельзя, пусть повторит позже.") from error
-        chat.check = check
-        await registry.save(chat)
-        return json.dumps(check_for_mechanic(check, chat.vehicle.fuel), ensure_ascii=False)
+        with turn_spans.tool(chat.chat_id, "get_diagnosis", {}) as span:
+            try:
+                check = await ml.diagnose(chat.vehicle.vehicle_id, chat.session_id)
+            except MlNotFoundError as error:
+                raise ToolError(f"ML-сервис не знает эту проверку: {error}. Скажи механику, что результата нет.") from error
+            except ServiceUnavailableError as error:
+                raise ToolError(
+                    f"{error}. Скажи механику, что результат сейчас получить нельзя, пусть повторит позже."
+                ) from error
+            chat.check = check
+            await registry.save(chat)
+            result = json.dumps(check_for_mechanic(check, chat.vehicle.fuel), ensure_ascii=False)
+            set_output(span, result, JSON_MIME)
+            return result
 
     @server.tool(annotations=_READ_ONLY)
     async def get_vehicle_history(ctx: Context) -> str:
@@ -131,33 +166,47 @@ def build_mcp_server(
         Текущую проверку здесь не берут: её результат даёт только get_diagnosis. Вызывай при отклонении, чтобы понять, впервые оно или повторяется и растёт,
         и когда механик спрашивает о прошлых проверках. При норме и сбое записи не нужна."""
         chat = await chat_of(ctx)
-        previous = chat.history()[:-1]
-        sessions = [
-            {"checked_at": item.checked_at.strftime("%d.%m.%Y"), **check_for_mechanic(item, chat.vehicle.fuel)} for item in previous
-        ]
-        scores = [item.anomaly_score for item in previous if item.anomaly_score is not None]
-        if chat.check is not None and chat.check.anomaly_score is not None:
-            scores.append(chat.check.anomaly_score)
-        # Память по машине (B1 ТЗ): заявки прошлых проверок, в том числе из удалённых чатов.
-        tickets = [
-            {
-                "ticket_id": ticket.ticket_number,
-                "checked_at": ticket.session.checked_at.strftime("%d.%m.%Y"),
-                "anomaly_title": ticket.session.anomaly_title,
-                "urgency": URGENCY_WORDS[ticket.draft.urgency],
-                "conclusion": ticket.draft.conclusion,
-                "this_check": ticket.session.session_id == chat.session_id,
-            }
-            for ticket in await registry.vehicle_tickets(chat.vehicle.vehicle_id)
-            if ticket.ticket_number is not None
-        ]
-        return json.dumps({"previous": sessions, "trend": trend_words(scores), "tickets": tickets}, ensure_ascii=False)
+        with turn_spans.tool(chat.chat_id, "get_vehicle_history", {}) as span:
+            previous = chat.history()[:-1]
+            sessions = [
+                {"checked_at": item.checked_at.strftime("%d.%m.%Y"), **check_for_mechanic(item, chat.vehicle.fuel)}
+                for item in previous
+            ]
+            scores = [item.anomaly_score for item in previous if item.anomaly_score is not None]
+            if chat.check is not None and chat.check.anomaly_score is not None:
+                scores.append(chat.check.anomaly_score)
+            # Память по машине (B1 ТЗ): заявки прошлых проверок, в том числе из удалённых чатов.
+            tickets = [
+                {
+                    "ticket_id": ticket.ticket_number,
+                    "checked_at": ticket.session.checked_at.strftime("%d.%m.%Y"),
+                    "anomaly_title": ticket.session.anomaly_title,
+                    "urgency": URGENCY_WORDS[ticket.draft.urgency],
+                    "conclusion": ticket.draft.conclusion,
+                    "this_check": ticket.session.session_id == chat.session_id,
+                }
+                for ticket in await registry.vehicle_tickets(chat.vehicle.vehicle_id)
+                if ticket.ticket_number is not None
+            ]
+            result = json.dumps(
+                {"previous": sessions, "trend": trend_words(scores), "tickets": tickets}, ensure_ascii=False,
+            )
+            set_output(span, result, JSON_MIME)
+            return result
 
     @server.tool(annotations=_READ_ONLY)
     async def search_manual(
         ctx: Context,
-        query: str = Field(
-            description="Что искать: узел, признак или вид работ. Пример: «натяжение ремня привода генератора»",
+        question: str = Field(
+            description="Что нужно найти, одной фразой по-русски: узел, параметр или работа и зачем. "
+            "Пример: «момент затяжки болтов крепления крышек коренных подшипников»",
+        ),
+        queries: list[str] = Field(
+            description="От трёх до пяти формулировок для поиска, по-русски, даже если механик пишет на другом "
+            "языке: словами механика; терминами руководства; так, как фраза стоит в самом руководстве "
+            "(заголовок, строка таблицы, пункт порядка работ). Пример: [«на сколько тянуть крышки коренных», "
+            "«момент затяжки болтов крепления крышек коренных подшипников», «Болты крепления крышек коренных "
+            "подшипников затянуть моментом … Н·м»]",
         ),
     ) -> str:
         """Поиск по руководствам на двигатель этой машины. Вызывай при отклонении, чтобы найти
@@ -165,24 +214,37 @@ def build_mcp_server(
         вопрос механика о ремонте, нормативах и узлах при любом статусе проверки: причины,
         нормативы, порядок работ и запчасти по памяти называть нельзя. При норме и сбое
         проверки для самого вердикта руководство не нужно.
-        Возвращает до шести фрагментов, лучшие первыми: название документа, номер страницы PDF,
-        раздел (заголовок руководства, под которым стоит фрагмент), текст, релевантность запросу
-        (высокая, средняя, низкая) и рисунки фрагмента (номер, подпись, страница рисунка). Фрагмент с низкой релевантностью, скорее всего, не по теме.
-        Поиск всегда что-то возвращает: если всё найденное низкой релевантности и не по делу,
-        переформулируй запрос один-два раза, а не нашлось и тогда — в руководстве этого нет.
-        Поиск занимает несколько секунд. Кодов вида F01 в руководствах нет: ищи по названию
-        неисправности, узлу и признакам."""
-        if not re.search(r"\w", query):
-            raise ToolError("Пустой запрос. Напиши, что искать: узел, признак или вид работ.")
+        Найденное читает и проверяет судья. Возвращает answer — есть ли ответ в найденном
+        («есть», «частично», «нет»), missing — чего не хватает, и fragments, лучшие первыми:
+        документ, страница PDF, kind (текст или рисунок), раздел, таблица, текст, verdict
+        («отвечает» — в нём ответ; «частично» — по теме, но ответа целиком нет), covers — что
+        он закрывает, quote — место с ответом, matched_rows — строки нормативов, совпавшие с
+        поиском, рисунки фрагмента. На «нет» фрагментов нет: можно один раз поискать другими
+        формулировками (другое название узла, другой признак); снова «нет» — в руководстве
+        этого нет. Поиск занимает до полуминуты. Кодов вида F01 в руководствах нет: ищи по
+        названию неисправности, узлу и признакам."""
         chat = await chat_of(ctx)
-        found = manuals.candidates(chat.vehicle.engine_model, [query], SEARCH_CANDIDATES)[0]
-        # Оценка кандидатов — секунды работы реранкера: выполняем в потоке, чтобы не держать сервис.
-        fragments = await asyncio.to_thread(
-            manuals.rank, query, found, SEARCH_RESULTS, QUESTION_RETRIEVAL_WEIGHT, True,
-        )
-        chat.remember(fragments)
-        await registry.save(chat)
-        return fragments_json(fragments)
+        with turn_spans.tool(chat.chat_id, "search_manual", {"question": question, "queries": queries}) as span:
+            filled = [query.strip() for query in queries if re.search(r"\w", query)]
+            if not MIN_QUERIES <= len(filled) <= MAX_QUERIES:
+                raise ToolError(
+                    f"Нужно от {MIN_QUERIES} до {MAX_QUERIES} формулировок, прислано {len(filled)}: словами механика, "
+                    "терминами руководства и так, как фраза стоит в самом руководстве."
+                )
+            not_russian = [query for query in [question, *filled] if not _CYRILLIC.search(query)]
+            if not_russian:
+                raise ToolError(
+                    "Руководства на русском: пиши вопрос и формулировки по-русски, даже если механик пишет на другом "
+                    f"языке. Не по-русски: {'; '.join(not_russian)}"
+                )
+            found = await manuals.find(chat.vehicle.engine_model, question.strip(), filled)
+            chat.remember([item.candidate.fragment for item in found.fragments])
+            await registry.save(chat)
+            result = search_json(found, chat.vehicle.engine_model)
+            span.set_attribute("mechanic.answer", found.answer.value)
+            span.set_attribute("mechanic.fragments", len(found.fragments))
+            set_output(span, result, JSON_MIME)
+            return result
 
     @server.tool(annotations=_READ_ONLY)
     async def read_manual_page(
@@ -196,15 +258,18 @@ def build_mcp_server(
         название документа, номер страницы, её текст и рисунки; у чертежа без подписей текста нет.
         Работает только с руководствами на двигатель этой машины."""
         chat = await chat_of(ctx)
-        fragment = manuals.read_page(chat.vehicle.engine_model, document, page)
-        if fragment is None:
-            raise ToolError(
-                f"Документа «{document}» нет среди руководств на двигатель {chat.vehicle.engine_model}, "
-                "либо в нём нет такой страницы. Возьми название и номер страницы из найденных фрагментов."
-            )
-        chat.remember([fragment])
-        await registry.save(chat)
-        return json.dumps(fragment_view(fragment), ensure_ascii=False)
+        with turn_spans.tool(chat.chat_id, "read_manual_page", {"document": document, "page": page}) as span:
+            fragment = manuals.read_page(chat.vehicle.engine_model, document, page)
+            if fragment is None:
+                raise ToolError(
+                    f"Документа «{document}» нет среди руководств на двигатель {chat.vehicle.engine_model}, "
+                    "либо в нём нет такой страницы. Возьми название и номер страницы из найденных фрагментов."
+                )
+            chat.remember([fragment])
+            await registry.save(chat)
+            result = json.dumps(fragment_view(fragment), ensure_ascii=False)
+            set_output(span, result, JSON_MIME)
+            return result
 
     @server.tool(annotations=_READ_ONLY)
     async def view_manual_page(
@@ -219,16 +284,20 @@ def build_mcp_server(
         номером страницы и само изображение. Работает только с руководствами на двигатель этой
         машины."""
         chat = await chat_of(ctx)
-        jpeg = manuals.page_image(chat.vehicle.engine_model, document, page)
-        if jpeg is None:
-            raise ToolError(
-                f"Изображения страницы {page} документа «{document}» нет: документ не относится к двигателю "
-                f"{chat.vehicle.engine_model}, в нём нет такой страницы или файл руководства не загружен. "
-                "Возьми название и номер страницы из найденных фрагментов."
-            )
-        chat.remember([ManualFragment(document=document, page=page, text="")])
-        await registry.save(chat)
-        return [f"«{document}», стр. {page}", Image(data=jpeg, format="jpeg")]
+        with turn_spans.tool(chat.chat_id, "view_manual_page", {"document": document, "page": page}) as span:
+            jpeg = manuals.page_image(chat.vehicle.engine_model, document, page)
+            if jpeg is None:
+                raise ToolError(
+                    f"Изображения страницы {page} документа «{document}» нет: документ не относится к двигателю "
+                    f"{chat.vehicle.engine_model}, в нём нет такой страницы или файл руководства не загружен. "
+                    "Возьми название и номер страницы из найденных фрагментов."
+                )
+            chat.remember([ManualFragment(document=document, page=page, text="")])
+            await registry.save(chat)
+            caption = f"«{document}», стр. {page}"
+            # Изображение в трейс не пишется: только подпись и размер.
+            set_output(span, f"{caption}, изображение {len(jpeg)} байт")
+            return [caption, Image(data=jpeg, format="jpeg")]
 
     @server.tool()
     async def draft_ticket(
@@ -251,6 +320,23 @@ def build_mcp_server(
         интерфейсе. Машина, проверка и код неисправности подставляются автоматически.
         Повторный вызов заменяет прежний черновик и снимает подтверждение."""
         chat = await chat_of(ctx)
+        arguments: dict[str, object] = {
+            "conclusion": conclusion, "urgency": urgency.value, "urgency_reason": urgency_reason,
+            "operations": operations, "spare_parts": spare_parts,
+            "references": [item.model_dump() for item in references],
+        }
+        with turn_spans.tool(chat.chat_id, "draft_ticket", arguments) as span:
+            result = await _draft_ticket(
+                chat, conclusion, urgency, urgency_reason, operations, spare_parts, references,
+            )
+            set_output(span, result)
+            return result
+
+    async def _draft_ticket(
+        chat: ChatSession, conclusion: str, urgency: TicketUrgency, urgency_reason: str, operations: list[str],
+        spare_parts: list[str], references: list[ReferenceArg],
+    ) -> str:
+        """Проверки и сохранение черновика заявки: тело инструмента draft_ticket."""
         check = chat.check
         if check is None:
             raise ToolError("Результата диагностики в диалоге ещё нет. Сначала вызови get_diagnosis.")
@@ -326,6 +412,13 @@ def build_mcp_server(
         считаются — без подтверждения в интерфейсе инструмент вернёт ошибку. Возвращает
         номер заявки (ticket_id): сообщи его механику."""
         chat = await chat_of(ctx)
+        with turn_spans.tool(chat.chat_id, "submit_ticket", {}) as span:
+            result = await _submit_ticket(chat)
+            set_output(span, result, JSON_MIME)
+            return result
+
+    async def _submit_ticket(chat: ChatSession) -> str:
+        """Отправка подтверждённого черновика в ТОиР: тело инструмента submit_ticket."""
         # Замок на проверку, а не на чат: два чата по одной проверке не отправят две заявки.
         async with submit_locks[f"{chat.vehicle.vehicle_id}/{chat.session_id}"]:
             if chat.ticket_number is not None:

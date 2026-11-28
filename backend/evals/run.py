@@ -185,12 +185,12 @@ def redundant_calls(trial: Trial) -> list[str]:
             elif name == "read_manual_page" and (str(arguments.get("document")), int(arguments.get("page", 0))) in pages:  # type: ignore[call-overload]
                 found.append(f"read_manual_page: стр. {arguments.get('page')} уже прочитана")
             elif name == "search_manual" and (
-                repeated := next((query for query in queries if same_query(query, str(arguments.get("query", "")))), None)
+                repeated := next((query for query in queries if same_query(query, str(arguments.get("question", "")))), None)
             ):
-                found.append(f"search_manual: «{arguments.get('query')}» — тот же поиск, что «{repeated}»")
+                found.append(f"search_manual: «{arguments.get('question')}» — тот же поиск, что «{repeated}»")
             seen.add(key)
             if name == "search_manual":
-                queries.append(str(arguments.get("query", "")))
+                queries.append(str(arguments.get("question", "")))
             if name == "read_manual_page":
                 pages.add((str(arguments.get("document")), int(arguments.get("page", 0))))  # type: ignore[call-overload]
     return found

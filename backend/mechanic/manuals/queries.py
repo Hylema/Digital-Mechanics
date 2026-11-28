@@ -294,10 +294,22 @@ def prepare(query: str, engine: str, speller: Speller | None = None) -> str:
     return _with(stripped, _additions(stripped, speller))
 
 
-def for_ranking(query: str, speller: Speller | None = None) -> str:
-    """Запрос для реранкера: вопрос как есть, с исправлениями опечаток и терминами руководств.
+def _with_engine(query: str, engine: str) -> str:
+    """Вопрос с двигателем машины в скобках; если двигатель в вопросе уже назван, вопрос не меняется."""
+    if _BRAND_NUMBER.search(query):
+        return query
+    body = query.rstrip()
+    ending = "?" if body.endswith("?") else ""
+    return f"{body.rstrip(' ?.!')} (двигатель {engine}){ending}"
 
-    Название двигателя остаётся: реранкер сравнивает вопрос с одним фрагментом, и «ЯМЗ-536»
-    отличает страницу базовой модели от страниц модификаций (ЯМЗ-5361, ЯМЗ-53602).
+
+def for_ranking(query: str, engine: str, speller: Speller | None = None) -> str:
+    """Запрос для реранкера: вопрос с двигателем машины, исправлениями опечаток и терминами руководств.
+
+    Реранкер сравнивает вопрос с одним фрагментом, и название двигателя отличает страницу
+    базовой модели от страниц модификаций (ЯМЗ-5361, ЯМЗ-53602). Механик двигатель обычно не
+    называет: он известен по машине и дописывается к вопросу. Без него таблицу нормативов на
+    несколько моделей («ЯМЗ-236М2 ЯМЗ-238М2 … Система смазки 21 29 …») реранкер с вопросом
+    «сколько масла заливать» не связывает: название модели в шапке — единственная зацепка.
     """
-    return _with(query, _additions(query, speller))
+    return _with(_with_engine(query, engine), _additions(query, speller))

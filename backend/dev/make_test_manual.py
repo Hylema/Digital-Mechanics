@@ -159,7 +159,7 @@ def build() -> None:
             pdf.ln(3)
     MANUALS_DIR.mkdir(parents=True, exist_ok=True)
     pdf.output(str(MANUALS_DIR / DOCUMENT_FILE))
-    manifest = [{"id": DOCUMENT_ID, "title": DOCUMENT_TITLE, "file": DOCUMENT_FILE, "engines": ["ЯМЗ-236М2"]}]
+    manifest = [{"id": DOCUMENT_ID, "title": DOCUMENT_TITLE, "file": DOCUMENT_FILE, "engines": ["ЯМЗ-236М2"], "boilerplate": []}]
     (MANUALS_DIR / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
     )

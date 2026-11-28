@@ -31,13 +31,20 @@
 текста. На распознанных страницах (OCR) оформления нет: действует заголовок предыдущих
 страниц.
 
-Правила подобраны по пяти открытым руководствам. На руководствах заказчика их нужно
-перепроверить: число заголовков и способ их поиска печатает пересборка индекса.
+Бывает, что название раздела стоит колонтитулом вверху каждой его страницы: руководство
+ЯМЗ-536 по ремонту собрано из модулей данных, и каждая страница модуля начинается с его
+названия («Снятие гильз цилиндров»). Такая строка повторяется на нескольких страницах подряд
+и по правилу выше заголовком не считалась бы. Если таких колонтитулов в документе больше, чем
+заголовков по оформлению, разделы берутся из них (`_running_heads`): раздел — от первой
+страницы с этим колонтитулом до первой страницы со следующим.
+
+Число заголовков и способ их поиска печатает пересборка индекса.
 """
 
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 import pypdfium2 as pdfium
@@ -47,7 +54,7 @@ from mechanic.domain import TocEntry
 from mechanic.manuals.parsing import ParsedPage
 
 # Меняется при изменении правил: от заголовков зависят вектора фрагментов, индекс пересобирается.
-HEADINGS_VERSION = 2
+HEADINGS_VERSION = 3
 
 # Строка крупнее основного текста во столько раз считается заголовком по кеглю.
 LARGER_THAN_BODY = 1.1
@@ -70,6 +77,9 @@ NUMBERED_MIN_LETTERS = 8
 NUMBERED_MAX_DIGITS = 3
 # Номер следующего раздела больше предыдущего не больше чем на столько: один раздел мог не распознаться.
 NUMBERED_MAX_GAP = 2
+# Колонтитул с названием раздела: не меньше такой доли страниц документа стоит в сериях подряд идущих
+# страниц с одной и той же первой строкой.
+RUNNING_HEAD_PAGE_SHARE = 0.5
 
 _LETTER = re.compile(r"[^\W\d_]")
 # Отточие оглавления: «ВВЕДЕНИЕ..........3».
@@ -81,6 +91,9 @@ _NUMBERED = re.compile(r"^(\d{1,2})(\.\d{1,2})?\.?\s+([А-ЯЁA-Z].*)$")
 _ENDS_LIKE_TEXT = re.compile(r"[.:;,!—–-]\s*$")
 # Слово, разорванное переносом в узкой ячейке таблицы: «устра- нения».
 _BROKEN_WORD = re.compile(r"[а-яё]- ")
+# Признаки строки таблицы: пустая ячейка « - », «то же» кавычками, отточие, двоеточие перед значением.
+# Карта дефектации «4 Износ канавок поршня: Набор щупов - - «» — строка таблицы, а не раздел 4.
+_TABLE_CELLS = re.compile(r"\s[-–]\s|[«»…]|:\s")
 
 # Вид заголовка: строки одного вида подряд — один заголовок. Для оформления — (−кегль, не жирный,
 # не прописные), для нумерации — (глубина номера, 0, 0).
@@ -103,6 +116,14 @@ class DocumentStyles:
     body_size: float
 
 
+class HeadingSource(StrEnum):
+    """Как найдены заголовки документа."""
+
+    STYLE = "по оформлению шрифта"
+    NUMBERING = "по нумерации разделов"
+    RUNNING_HEADS = "по колонтитулам с названием раздела"
+
+
 @dataclass(frozen=True)
 class DocumentSections:
     """Заголовок, действующий на каждой строке каждой страницы: `lines[страница - 1][строка]`."""
@@ -112,8 +133,7 @@ class DocumentSections:
     content: list[list[bool]]
     # Все заголовки документа по порядку: оглавление.
     entries: list[TocEntry]
-    # Заголовки найдены по оформлению шрифта; иначе — по нумерации.
-    styled: bool
+    found_by: HeadingSource
 
     @property
     def headings(self) -> int:
@@ -237,6 +257,7 @@ def _numbered_title(title: str) -> bool:
         and len(_letters(first_word)) > 1
         and sum(char.isdigit() for char in title) < NUMBERED_MAX_DIGITS
         and not _BROKEN_WORD.search(title)
+        and not _TABLE_CELLS.search(title)
         and not _ENDS_LIKE_TEXT.search(title)
     )
 
@@ -316,15 +337,75 @@ def _is_content(line: str, repeated: set[str]) -> bool:
     )
 
 
+def _text_lines(lines: list[str]) -> list[str]:
+    """Строки страницы с буквами: номер страницы и числа таблиц пропускаются."""
+    return [line for line in lines if len(_letters(line)) >= HEADING_MIN_LETTERS]
+
+
+def _series_head(series: list[list[str]]) -> str:
+    """Название раздела по строкам страниц одной серии (страницы с одной и той же первой строкой).
+
+    Название бывает перенесено на вторую строку («Снятие натяжников ремня привода вентилятора и
+    ремня привода» + «агрегатов, кронштейна промежуточного ролика»). Вторая строка — часть
+    названия, если она одинакова на всех страницах серии, а у раздела из одной страницы — если
+    ниже на ней название повторено заголовком.
+    """
+    first = series[0]
+    head = first[0]
+    seconds = {line_key(lines[1]) for lines in series if len(lines) > 1}
+    if len(series) > 1 and len(seconds) == 1 and all(len(lines) > 1 for lines in series):
+        return f"{head} {first[1]}"
+    if len(series) == 1 and len(first) > 2 and line_key(first[2]) == line_key(head):
+        return f"{head} {first[1]}"
+    return head
+
+
+def _running_heads(pages: list[ParsedPage], page_lines: list[list[str]]) -> dict[int, str]:
+    """Колонтитул с названием раздела: номер страницы (с нуля) → название раздела, с первой страницы раздела.
+
+    Колонтитул есть, если не меньше RUNNING_HEAD_PAGE_SHARE страниц стоят в сериях подряд идущих
+    страниц с одной и той же первой строкой. Распознанные страницы (OCR) колонтитула не меняют.
+    """
+    texts = {page: _text_lines(lines) for page, lines in enumerate(page_lines) if not pages[page].ocr}
+    keys = {page: line_key(lines[0]) for page, lines in texts.items() if lines}
+    in_series = sum(1 for page, key in keys.items() if keys.get(page - 1) == key or keys.get(page + 1) == key)
+    if in_series < RUNNING_HEAD_PAGE_SHARE * len(pages):
+        return {}
+    series: list[list[int]] = []
+    for page in sorted(keys):
+        if series and keys[series[-1][-1]] == keys[page] and series[-1][-1] == page - 1:
+            series[-1].append(page)
+        else:
+            series.append([page])
+    starts: dict[int, str] = {}
+    previous = ""
+    for pages_of_series in series:
+        key = keys[pages_of_series[0]]
+        if key != previous:
+            starts[pages_of_series[0]] = _series_head([texts[page] for page in pages_of_series])
+            previous = key
+    return starts
+
+
 def document_sections(pages: list[ParsedPage], styles: DocumentStyles) -> DocumentSections:
     """Заголовок, действующий на каждой строке очищенного текста каждой страницы."""
     page_lines = [page.text.split("\n") for page in pages]
     repeated = _repeated_keys(page_lines)
+    content = [[_is_content(line, repeated) for line in lines] for lines in page_lines]
     candidates = _styled_candidates(pages, page_lines, styles, repeated)
     styled = len(candidates) >= MIN_STYLED_LINES
     if not styled:
         candidates = _numbered_candidates(page_lines, repeated)
     blocks = _drop_noise(_blocks(candidates, page_lines))
+    running = _running_heads(pages, page_lines)
+    if len(running) > len(blocks):
+        current = ""
+        by_page: list[list[str]] = []
+        for page, lines in enumerate(page_lines):
+            current = running.get(page, current)
+            by_page.append([current] * len(lines))
+        entries = [TocEntry(page=pages[page].page, heading=heading) for page, heading in sorted(running.items())]
+        return DocumentSections(lines=by_page, content=content, entries=entries, found_by=HeadingSource.RUNNING_HEADS)
     starts = {(block.page, block.line): block.text for block in blocks}
 
     current = ""
@@ -335,6 +416,6 @@ def document_sections(pages: list[ParsedPage], styles: DocumentStyles) -> Docume
             current = starts.get((page, number), current)
             page_sections.append(current)
         sections.append(page_sections)
-    content = [[_is_content(line, repeated) for line in lines] for lines in page_lines]
     entries = [TocEntry(page=pages[block.page].page, heading=block.text) for block in blocks]
-    return DocumentSections(lines=sections, content=content, entries=entries, styled=styled)
+    found_by = HeadingSource.STYLE if styled else HeadingSource.NUMBERING
+    return DocumentSections(lines=sections, content=content, entries=entries, found_by=found_by)

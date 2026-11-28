@@ -225,7 +225,10 @@ def test_retrieval_keeps_a_page_the_reranker_underrates() -> None:
 def test_ranking_query_keeps_engine_and_gets_terms(speller: Speller) -> None:
     from mechanic.manuals.queries import for_ranking
 
-    ranked = for_ranking("почему греется мотор на ЯМЗ-536", speller)
+    ranked = for_ranking("почему греется мотор на ЯМЗ-536", "ЯМЗ-536", speller)
     assert ranked.startswith("почему греется мотор на ЯМЗ-536 (")
     assert "причины неисправности" in ranked and "перегрев двигателя" in ranked
-    assert for_ranking("давление масла", speller) == "давление масла"
+    assert for_ranking("давление масла", "ЯМЗ-236М2", speller) == "давление масла (двигатель ЯМЗ-236М2)"
+    assert for_ranking("Сколько масла заливать?", "ЯМЗ-236М2", speller).startswith(
+        "Сколько масла заливать (двигатель ЯМЗ-236М2)? ("
+    )

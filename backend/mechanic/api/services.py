@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING
 from mechanic.agent.harness import HarnessFactory, HarnessService
 from mechanic.agent.tools import build_mcp_server
 from mechanic.integrations.clients import MlClient, ToirClient
+from mechanic.manuals.judge import DeepSeekJudge
 from mechanic.manuals.search import ManualSearch, StubManualSearch
+from mechanic.observability import TurnSpans, setup_tracing
 from mechanic.settings import Settings
 from mechanic.speech import SpeechRecognizer
 from mechanic.storage.chats import ChatRegistry
@@ -19,6 +21,8 @@ if TYPE_CHECKING:
     from mechanic.manuals.index import ManualIndex
 
 settings = Settings()
+# Трейсы ходов в Phoenix; без TRACES_URL не собираются.
+tracing = setup_tracing(settings.traces_url, "mechanic-backend")
 database = Database(settings.database_url)
 registry = ChatRegistry(settings.vehicles_file, settings.fault_types_file, database)
 ml = MlClient(settings.mock_ml_url)
@@ -41,9 +45,25 @@ def _build_index() -> "ManualIndex | None":
     return built
 
 
+def _build_manuals(built: "ManualIndex | None") -> ManualSearch:
+    """Поиск агента: по индексу с судьёй, а без индекса — заглушка."""
+    if built is None:
+        return StubManualSearch()
+    from mechanic.manuals.finder import ManualFinder
+
+    return ManualFinder(built, judge)
+
+
 # Индекс нужен и поиску агента, и выдаче PDF интерфейсу. В режиме заглушки его
 # нет: PDF не отдаются, поиск возвращает условные фрагменты.
 index = _build_index()
-manuals: ManualSearch = index if index is not None else StubManualSearch()
-mcp = build_mcp_server(registry, ml, toir, manuals)
-harness = HarnessService(settings, registry, HarnessFactory(settings), manuals)
+# Судья поиска читает найденное и решает, что отвечает на вопрос: вызов DeepSeek на каждый поиск.
+judge = DeepSeekJudge(
+    settings.deepseek_api_url, settings.deepseek_api_key, settings.judge_model, settings.judge_reasoning_effort,
+    settings.judge_timeout_seconds,
+)
+manuals = _build_manuals(index)
+# Идущие ходы: шаги инструментов MCP-сервера встают в трейс хода своего чата.
+turn_spans = TurnSpans()
+mcp = build_mcp_server(registry, ml, toir, manuals, turn_spans)
+harness = HarnessService(settings, registry, HarnessFactory(settings, manuals), manuals, turn_spans)

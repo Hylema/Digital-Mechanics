@@ -26,7 +26,9 @@ SDK синхронный: ход выполняется в отдельном п
 появления дописываются в ленту чата в базе — по ней интерфейс показывает
 переписку при открытии чата. Одновременно у чата идёт не больше одного хода.
 
-Расход каждого хода (время, вызовы модели и тулов, токены) пишется в базу.
+Расход каждого хода (время, вызовы модели и тулов, токены) пишется в базу, а сам ход —
+трейсом в Phoenix (`mechanic.observability`): вызовы модели по её сообщениям, шаги
+инструментов пишет MCP-сервер в тот же трейс.
 """
 
 import asyncio
@@ -40,6 +42,7 @@ from datetime import date, datetime, timezone
 
 from deepseek_harness import DeepSeekHarness, DeepSeekHarnessConfig
 from deepseek_harness.models import Notification
+from opentelemetry import trace
 
 from mechanic.agent.citations import cite
 from mechanic.agent.events import (
@@ -58,6 +61,7 @@ from mechanic.agent.prompts import build_system_prompt
 from mechanic.agent.tools import MCP_TOOL_PREFIX
 from mechanic.manuals.search import ManualSearch
 from mechanic.languages import DEFAULT_LANGUAGE, LANGUAGES
+from mechanic.observability import TurnSpans, TurnTrace
 from mechanic.settings import Settings
 from mechanic.storage.chats import ChatRegistry, ChatSession, TurnStats
 
@@ -137,10 +141,12 @@ class HarnessFactory:
     Общая для всех чатов конфигурация (модель, ключ, профиль, патч, папки)
     собирается здесь один раз. От чата к чату отличается только окружение
     процесса: файл системного промпта и номер чата для MCP. Оба значения харнесс
-    читает при старте процесса, поэтому процесс у каждого чата свой.
+    читает при старте процесса, поэтому процесс у каждого чата свой. В промпт чата
+    входит оглавление руководств на двигатель его машины.
     """
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, manuals: ManualSearch) -> None:
+        self._manuals = manuals
         self._mcp_url = settings.mcp_url
         self._prompts_dir = settings.dsh_home / "prompts"
         workspace = settings.dsh_home / "workspace"
@@ -160,9 +166,10 @@ class HarnessFactory:
 
     def create(self, chat: ChatSession) -> DeepSeekHarness:
         """Харнесс чата: процесс ещё не запущен, его поднимает `start()`."""
-        # Промпт передаём файлом: в него подставлена карточка машины этого чата.
+        # Промпт передаём файлом: в него подставлены карточка машины этого чата и оглавление её руководств.
         prompt_file = self._prompts_dir / f"{chat.chat_id}.md"
-        prompt_file.write_text(build_system_prompt(chat.vehicle, chat.session(), date.today()), encoding="utf-8")
+        contents = self._manuals.contents(chat.vehicle.engine_model)
+        prompt_file.write_text(build_system_prompt(chat.vehicle, chat.session(), date.today(), contents), encoding="utf-8")
         return DeepSeekHarness(dataclasses.replace(self._config, env={
             "MECHANIC_SYSTEM_PROMPT_FILE": str(prompt_file),
             "MECHANIC_MCP_URL": self._mcp_url,
@@ -175,12 +182,15 @@ class HarnessService:
 
     def __init__(
         self, settings: Settings, registry: ChatRegistry, factory: HarnessFactory, manuals: ManualSearch,
+        turn_spans: TurnSpans,
     ) -> None:
         self._settings = settings
         self._registry = registry
         self._factory = factory
         # Страницы руководств: по ним ссылки ответа становятся сносками с выделенным местом.
         self._manuals = manuals
+        # Трейсы идущих ходов: в них MCP-сервер пишет шаги инструментов.
+        self._turn_spans = turn_spans
         # Процесс чата создаётся на первом сообщении и переиспользуется на следующих.
         self._runtimes: dict[str, _ChatRuntime] = {}
         # Идущие ходы: фоновая задача по чату.
@@ -216,27 +226,41 @@ class HarnessService:
     ) -> None:
         stats = TurnStats(started_at=datetime.now(timezone.utc))
         started = time.monotonic()
-        try:
-            # Служебная просьба получить и разобрать результат (её шлёт кнопка) в ленту не пишется.
-            if not hidden:
-                await self._registry.add_event(chat.chat_id, UserEvent(content=content, images=len(images)))
-            message = _with_images(_with_language(content, language), images)
-            async for event in self._turn_events(chat, message, stats):
-                if isinstance(event, FEED_EVENT_TYPES):
-                    await self._registry.add_event(chat.chat_id, event)
-                await feed.push(event)
-        except Exception as error:
-            logger.exception("ход чата %s прервался", chat.chat_id)
-            await feed.push(ErrorEvent(message=f"Ход прервался: {error}"))
-        finally:
-            # Расход пишем при любом исходе.
-            stats.duration_ms = int((time.monotonic() - started) * 1000)
-            await self._registry.record_turn(chat.chat_id, stats)
-            del self._turns[chat.chat_id]
-            await feed.finish()
+        turn = TurnTrace(chat.chat_id, content, self._settings.model, {
+            "vehicle_id": chat.vehicle.vehicle_id, "engine": chat.vehicle.engine_model,
+            "session_id": chat.session_id, "turn": chat.turns + 1, "hidden": hidden, "language": language,
+            "images": len(images),
+        })
+        self._turn_spans.begin(chat.chat_id, turn.span)
+        # Ход — своя задача asyncio: шаг хода текущий до её конца, логи хода несут номер его трейса.
+        with trace.use_span(turn.span, end_on_exit=False):
+            try:
+                # Служебная просьба получить и разобрать результат (её шлёт кнопка) в ленту не пишется.
+                if not hidden:
+                    await self._registry.add_event(chat.chat_id, UserEvent(content=content, images=len(images)))
+                message = _with_images(_with_language(content, language), images)
+                async for event in self._turn_events(chat, message, stats, turn):
+                    if isinstance(event, FEED_EVENT_TYPES):
+                        await self._registry.add_event(chat.chat_id, event)
+                    await feed.push(event)
+            except Exception as error:
+                logger.exception("ход чата %s прервался", chat.chat_id)
+                await feed.push(ErrorEvent(message=f"Ход прервался: {error}"))
+            finally:
+                # Расход пишем при любом исходе.
+                stats.duration_ms = int((time.monotonic() - started) * 1000)
+                await self._registry.record_turn(chat.chat_id, stats)
+                self._turn_spans.end(chat.chat_id)
+                turn.finish(stats.outcome, {
+                    "model_calls": stats.model_calls, "tool_calls": stats.tool_calls, "tool_errors": stats.tool_errors,
+                    "input_tokens": stats.input_tokens, "cache_read_tokens": stats.cache_read_tokens,
+                    "output_tokens": stats.output_tokens, "duration_ms": stats.duration_ms,
+                })
+                del self._turns[chat.chat_id]
+                await feed.finish()
 
     async def _turn_events(
-        self, chat: ChatSession, message: str | list[dict[str, object]], stats: TurnStats,
+        self, chat: ChatSession, message: str | list[dict[str, object]], stats: TurnStats, turn: TurnTrace,
     ) -> AsyncIterator[AgentEvent]:
         try:
             runtime = await self._runtime(chat)
@@ -251,8 +275,6 @@ class HarnessService:
         async with runtime.turn_lock:
             loop = asyncio.get_running_loop()
             queue: asyncio.Queue[object] = asyncio.Queue()
-            # Последний текстовый ответ хода: по нему собираются источники.
-            answer = ""
 
             def on_notification(notification: Notification) -> None:
                 # Зовётся из рабочего потока SDK — перекладываем в loop потокобезопасно.
@@ -279,12 +301,17 @@ class HarnessService:
                     return
                 if item is _RUN_FINISHED:
                     break
-                if isinstance(item, Notification):
-                    _count_usage(chat.chat_id, item, stats)
-                    for event in _map_notification(chat.chat_id, item):
-                        if isinstance(event, TokenEvent):
-                            answer = event.text
-                        yield event
+                session_event = _session_event(chat.chat_id, item) if isinstance(item, Notification) else None
+                if session_event is None:
+                    continue
+                kind, data = session_event
+                _count_usage(kind, data, stats)
+                _trace_event(kind, data, turn)
+                for event in _map_event(kind, data):
+                    if isinstance(event, TokenEvent):
+                        # Последний текстовый ответ хода: по нему собираются источники.
+                        turn.answer = event.text
+                    yield event
 
             try:
                 result = run.result()
@@ -296,8 +323,10 @@ class HarnessService:
                 stats.outcome = "completed"
                 engine = chat.vehicle.engine_model
                 sources, citations, markers = cite(
-                    answer, chat.seen_sources, lambda document, page: self._manuals.read_page(engine, document, page),
+                    turn.answer, chat.seen_sources,
+                    lambda document, page: self._manuals.read_page(engine, document, page),
                 )
+                turn.citations(len(markers), len(sources))
                 if sources:
                     yield SourcesEvent(sources=sources, citations=citations, markers=markers)
                 yield DoneEvent()
@@ -357,24 +386,28 @@ class HarnessService:
             await asyncio.to_thread(runtime.harness.close)
 
 
-def _map_notification(chat_id: str, notification: Notification) -> list[AgentEvent]:
-    """Уведомление харнесса → наши события; неинтересные уведомления дают пустой список.
+def _session_event(chat_id: str, notification: Notification) -> tuple[str, dict[str, object]] | None:
+    """Событие сессии этого чата из уведомления харнесса: тип и данные. Прочие уведомления — None."""
+    payload = notification.payload
+    if notification.method != "session.event" or payload.get("sessionId") != chat_id:
+        return None
+    event = payload.get("event")
+    if not isinstance(event, dict):
+        return None
+    data = event.get("data")
+    if not isinstance(data, dict):
+        return None
+    return str(event.get("type")), data
+
+
+def _map_event(kind: str, data: dict[str, object]) -> list[AgentEvent]:
+    """Событие сессии харнесса → наши события; неинтересные события дают пустой список.
 
     Харнесс 0.2.2 отдаёт по SDK-каналу только готовые сообщения: ответ модели
     приходит целиком одним `assistant/message` (блоки размышления и текста), а
     не посимвольными дельтами.
     """
-    payload = notification.payload
-    if notification.method != "session.event" or payload.get("sessionId") != chat_id:
-        return []
-    event = payload.get("event")
-    if not isinstance(event, dict):
-        return []
-    data = event.get("data")
-    if not isinstance(data, dict):
-        return []
-
-    match event.get("type"):
+    match kind:
         case "assistant/message":
             return _map_assistant_message(data.get("message"))
         case "tool/call":
@@ -389,18 +422,19 @@ def _map_notification(chat_id: str, notification: Notification) -> list[AgentEve
             return []
 
 
-def _count_usage(chat_id: str, notification: Notification, stats: TurnStats) -> None:
-    """Учесть уведомление в расходе хода: вызовы модели и тулов, токены."""
-    payload = notification.payload
-    if notification.method != "session.event" or payload.get("sessionId") != chat_id:
-        return
-    event = payload.get("event")
-    if not isinstance(event, dict):
-        return
-    data = event.get("data")
-    if not isinstance(data, dict):
-        return
-    match event.get("type"):
+def _trace_event(kind: str, data: dict[str, object], turn: TurnTrace) -> None:
+    """Событие сессии в трейсе хода: сообщение модели — вызов модели, результат инструмента — её следующий вход."""
+    match kind:
+        case "assistant/message":
+            usage = data.get("usage")
+            turn.model_message(_blocks(data.get("message")), usage if isinstance(usage, dict) else {})
+        case "tool/result":
+            turn.tool_result(_result_text(data.get("message")))
+
+
+def _count_usage(kind: str, data: dict[str, object], stats: TurnStats) -> None:
+    """Учесть событие сессии в расходе хода: вызовы модели и тулов, токены."""
+    match kind:
         case "assistant/message":
             stats.model_calls += 1
             usage = data.get("usage")
@@ -448,13 +482,18 @@ def _map_assistant_message(message: object) -> list[AgentEvent]:
     return events
 
 
+def _result_text(message: object) -> str:
+    """Текст результата инструмента: текстовые блоки подряд, изображения пропускаются."""
+    parts = [str(block.get("text", "")) for block in _blocks(message) if block.get("type") == "text"]
+    return "\n".join(part for part in parts if part)
+
+
 def _map_tool_result(message: object) -> list[AgentEvent]:
     if not isinstance(message, dict):
         return []
-    parts = [str(block.get("text", "")) for block in _blocks(message) if block.get("type") == "text"]
     return [ToolEndEvent(
         call_id=str(message.get("toolCallId", "")),
-        result="\n".join(part for part in parts if part),
+        result=_result_text(message),
         is_error=bool(message.get("isError")),
     )]
 

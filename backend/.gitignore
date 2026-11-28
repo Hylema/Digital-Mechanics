@@ -15,3 +15,7 @@ data/manuals/*.pdf
 data/manuals/parsed
 # Транскрипты прогонов evals.
 evals/runs
+# Описания изображений руководств (текст по документам заказчика) и копии папок данных.
+data/manuals/figure_descriptions.json
+data/manuals-backup-*
+data/qdrant-*

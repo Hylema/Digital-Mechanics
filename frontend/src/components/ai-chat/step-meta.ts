@@ -21,7 +21,7 @@ export function stepLabel(
     case "get_vehicle_history":
       return { label: "step.history", detail: null };
     case "search_manual":
-      return { label: "step.search", detail: text("query") };
+      return { label: "step.search", detail: text("question") };
     case "read_manual_page":
       return { label: "step.read", detail: page() };
     case "view_manual_page":

@@ -1,10 +1,11 @@
-"""Раздел фрагмента: заголовки руководства по оформлению и по нумерации, нарезка страницы. PDF не нужен."""
+"""Раздел фрагмента: заголовки руководства по оформлению, по нумерации и по колонтитулам, нарезка страницы.
+PDF не нужен."""
 
 import pytest
 
 from mechanic.manuals import headings
-from mechanic.manuals.headings import DocumentStyles, LineStyle, document_sections, line_key
-from mechanic.manuals.index import chunk_ranges, contextual
+from mechanic.manuals.headings import DocumentStyles, HeadingSource, LineStyle, document_sections, line_key
+from mechanic.manuals.records import chunk_ranges, contextual
 from mechanic.manuals.parsing import ParsedPage
 
 BODY = LineStyle(size=10.0, bold=False)
@@ -54,7 +55,7 @@ def test_table_continuation_keeps_fault_name_and_skips_repeated_header() -> None
     ])
     sections = document_sections(pages, styles)
 
-    assert sections.styled
+    assert sections.found_by == HeadingSource.STYLE
     # Оглавление: заголовки по порядку со своими страницами.
     assert [(entry.page, entry.heading) for entry in sections.entries] == [
         (1, "ВОЗМОЖНЫЕ НЕИСПРАВНОСТИ"), (1, "Двигатель перегревается"), (2, "Повышенный расход масла"),
@@ -105,7 +106,7 @@ def test_without_styles_headings_come_from_section_numbers() -> None:
     pages = [ParsedPage(page=number, text="\n".join(page)) for number, page in enumerate(lines, start=1)]
     sections = document_sections(pages, DocumentStyles(pages=[{} for _page in pages], body_size=14.0))
 
-    assert not sections.styled
+    assert sections.found_by == HeadingSource.NUMBERING
     assert sections.lines[0][2] == "1.1 Назначение двигателей"
     # Пронумерованная строка таблицы — не раздел: раздел 1.1 продолжается.
     assert sections.lines[1][1] == "1.1 Назначение двигателей"
@@ -132,6 +133,52 @@ def test_chunks_overlap_by_whole_lines() -> None:
     assert chunk_ranges(["короткая страница"]) == [(0, 1)]
 
 
-def test_section_goes_with_text_to_search_and_to_model() -> None:
-    assert contextual("СИСТЕМА СМАЗКИ", "текст") == "СИСТЕМА СМАЗКИ\nтекст"
-    assert contextual("", "текст") == "текст"
+def test_section_and_table_go_above_the_text_once() -> None:
+    assert contextual(["СИСТЕМА СМАЗКИ"], "текст") == "СИСТЕМА СМАЗКИ\nтекст"
+    assert contextual(["СИСТЕМА СМАЗКИ", "Таблица 3. Моменты затяжки"], "текст") == (
+        "СИСТЕМА СМАЗКИ · Таблица 3. Моменты затяжки\nтекст"
+    )
+    assert contextual(["", ""], "текст") == "текст"
+    # Страница модуля начинается с его названия: раздел не повторяется.
+    assert contextual(["Снятие гильз цилиндров"], "Снятие гильз цилиндров\nтекст") == "Снятие гильз цилиндров\nтекст"
+
+
+def test_table_rows_are_not_numbered_sections() -> None:
+    """Строка карты дефектации «4 Износ канавок поршня: Набор щупов - - «» — не раздел 4: иначе
+    настоящий раздел «4 Сборка» после неё отбрасывался бы как идущий не по порядку."""
+    lines = [
+        ["1 Общие сведения", "текст", "2 Технические требования на ремонт", "текст", "3 Карты дефектации", "текст"],
+        ["4 Износ канавок поршня: Набор щупов - - «", "6 Срыв резьбы не более од - Осмотр - - - Калибровать"],
+        ["4 Сборка основных сборочных единиц двигателя", "текст", "4.1 Блок цилиндров", "текст"],
+        ["4.2 Головка цилиндров с коллекторами", "текст"],
+    ]
+    pages = [ParsedPage(page=number, text="\n".join(page)) for number, page in enumerate(lines, start=1)]
+    sections = document_sections(pages, DocumentStyles(pages=[{} for _page in pages], body_size=14.0))
+    assert [entry.heading for entry in sections.entries] == [
+        "1 Общие сведения", "2 Технические требования на ремонт", "3 Карты дефектации",
+        "4 Сборка основных сборочных единиц двигателя", "4.1 Блок цилиндров", "4.2 Головка цилиндров с коллекторами",
+    ]
+
+
+def test_running_heads_are_sections() -> None:
+    """Руководство из модулей данных: каждая страница начинается с названия своего модуля."""
+    lines = [
+        ["Снятие натяжников ремня привода вентилятора и ремня привода", "агрегатов", "Снятие натяжников ремня "
+         "привода вентилятора и ремня привода", "агрегатов", "1 Ослабить ремень"],
+        ["Снятие натяжников ремня привода вентилятора и ремня привода", "агрегатов", "2 Снять натяжник"],
+        ["Снятие гильз цилиндров", "Снятие гильз цилиндров", "Вспомогательное оборудование"],
+        ["Снятие гильз цилиндров", "полной массой текст, начатый со строчной", "3"],
+        ["Регулировка тепловых зазоров", "Регулировка тепловых зазоров", "для впускных клапанов: 0,30-0,40 мм"],
+    ]
+    pages = [ParsedPage(page=number, text="\n".join(page)) for number, page in enumerate(lines, start=1)]
+    sections = document_sections(pages, DocumentStyles(pages=[{} for _page in pages], body_size=10.0))
+
+    assert sections.found_by == HeadingSource.RUNNING_HEADS
+    assert [(entry.page, entry.heading) for entry in sections.entries] == [
+        # Вторая строка одинакова на всех страницах модуля — часть названия.
+        (1, "Снятие натяжников ремня привода вентилятора и ремня привода агрегатов"),
+        # Вторая строка разная — это уже текст страницы, а не продолжение названия.
+        (3, "Снятие гильз цилиндров"),
+        (5, "Регулировка тепловых зазоров"),
+    ]
+    assert sections.chunk_section(3, 0, 3) == "Снятие гильз цилиндров"

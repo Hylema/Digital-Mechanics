@@ -11,12 +11,23 @@
 #   docker compose --profile app up -d --build                      всё целиком в Docker, если надо
 #
 # Порты открыты только на этой машине (127.0.0.1).
+#
+# Трейсы ходов агента — в Phoenix: http://127.0.0.1:6006, с сервера — через SSH-туннель
+# (ssh -L 6006:127.0.0.1:6006 <сервер>). Наружу порт не открывается: в трейсах тексты руководств.
 
 name: mechanic
+
+# Логи контейнеров: не больше пяти файлов по 20 МБ на контейнер, старые удаляются.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
 
 services:
   postgres:
     image: postgres:17-alpine
+    logging: *logging
     environment:
       POSTGRES_USER: mechanic
       POSTGRES_PASSWORD: mechanic
@@ -32,6 +43,22 @@ services:
       timeout: 3s
       retries: 20
 
+  # Трейсы: ходы чатов, вызовы модели с токенами, инструменты, шаги поиска и судья.
+  # Данные — в той же базе, в схеме phoenix (Phoenix создаёт её сам).
+  phoenix:
+    image: arizephoenix/phoenix:version-22.1.0
+    environment:
+      PHOENIX_SQL_DATABASE_URL: postgresql://mechanic:mechanic@postgres:5432/mechanic
+      PHOENIX_SQL_DATABASE_SCHEMA: phoenix
+      # Вход не нужен: интерфейс открыт только на этой машине и через SSH-туннель.
+      PHOENIX_ENABLE_AUTH: "false"
+    ports:
+      - "127.0.0.1:6006:6006"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *logging
+
   mock-ml:
     build:
       context: ./mocks
@@ -39,6 +66,7 @@ services:
     command: ["uvicorn", "mock_ml.app:app", "--host", "0.0.0.0", "--port", "8001"]
     ports:
       - "127.0.0.1:8001:8001"
+    logging: *logging
 
   mock-toir:
     build:
@@ -47,10 +75,12 @@ services:
     command: ["uvicorn", "mock_toir.app:app", "--host", "0.0.0.0", "--port", "8002"]
     ports:
       - "127.0.0.1:8002:8002"
+    logging: *logging
 
   backend:
     profiles: ["app"]
     build: ./backend
+    logging: *logging
     env_file:
       - ./backend/.env
     # Значения ниже перекрывают одноимённые из backend/.env: внутри Docker адреса другие.
@@ -66,6 +96,9 @@ services:
       FASTEMBED_CACHE_PATH: /app/data/models
       # Откуда интерфейсу можно ходить в API (JSON-список).
       CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:3100","http://127.0.0.1:3100"]}
+      # Трейсы ходов — в Phoenix, логи — строками JSON с номером трейса.
+      TRACES_URL: http://phoenix:6006/v1/traces
+      LOG_FORMAT: json
     volumes:
       - ./mocks/data:/mocks-data:ro
       # Руководства, индекс и модели поиска. PDF и индекс в git не кладём (требование заказчика):
@@ -83,9 +116,12 @@ services:
         condition: service_started
       mock-toir:
         condition: service_started
+      phoenix:
+        condition: service_started
 
   frontend:
     profiles: ["app"]
+    logging: *logging
     build:
       context: ./frontend
       args:
